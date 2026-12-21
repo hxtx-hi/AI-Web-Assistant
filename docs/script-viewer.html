@@ -28,7 +28,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Micr
 <div class="topbar">
 <a href="index.html">← 返回官网</a>
 <h1>ai-assistant.user.js</h1>
-<span class="meta">1264 行 · 74 KB</span>
+<span class="meta">1271 行 · 75 KB</span>
 <button class="btn" id="copyBtn">复制全文</button>
 <button class="btn" onclick="t()">明暗</button>
 </div>
@@ -918,386 +918,393 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Micr
 <div class="cl"><span class="ln">882</span><span class="lc">                 &#x27;如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：&#x27; + location.href + &#x27;，标题：&#x27; + document.title + pageInfo</span></div>
 <div class="cl"><span class="ln">883</span><span class="lc">      }];</span></div>
 <div class="cl"><span class="ln">884</span><span class="lc">      conv.messages.forEach(function (m) {</span></div>
-<div class="cl"><span class="ln">885</span><span class="lc">        if (m.role === &#x27;user&#x27; || m.role === &#x27;assistant&#x27;) out.push({ role: m.role, content: m.content || &#x27;&#x27; });</span></div>
-<div class="cl"><span class="ln">886</span><span class="lc">        else if (m.role === &#x27;tool&#x27;) out.push({ role: &#x27;tool&#x27;, tool_call_id: m.tool_call_id, content: m.content || &#x27;&#x27; });</span></div>
-<div class="cl"><span class="ln">887</span><span class="lc">      });</span></div>
-<div class="cl"><span class="ln">888</span><span class="lc">      return out;</span></div>
-<div class="cl"><span class="ln">889</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">890</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">891</span><span class="lc">    function pushMessage(conv, m) {</span></div>
-<div class="cl"><span class="ln">892</span><span class="lc">      conv.messages.push(m);</span></div>
-<div class="cl"><span class="ln">893</span><span class="lc">      conv.updatedAt = Date.now();</span></div>
-<div class="cl"><span class="ln">894</span><span class="lc">      persist();</span></div>
-<div class="cl"><span class="ln">895</span><span class="lc">      renderMessages();</span></div>
-<div class="cl"><span class="ln">896</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">897</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">898</span><span class="lc">    function doSend() {</span></div>
-<div class="cl"><span class="ln">899</span><span class="lc">      var text = input.value.trim();</span></div>
-<div class="cl"><span class="ln">900</span><span class="lc">      if (!text || (W.AIAssistant &amp;&amp; W.AIAssistant._typing)) return;</span></div>
-<div class="cl"><span class="ln">901</span><span class="lc">      input.value = &#x27;&#x27;;</span></div>
-<div class="cl"><span class="ln">902</span><span class="lc">      var conv = currentConv();</span></div>
-<div class="cl"><span class="ln">903</span><span class="lc">      if (!conv.messages.length) conv.title = makeTitle(text);</span></div>
-<div class="cl"><span class="ln">904</span><span class="lc">      var cfg = getConfig();</span></div>
-<div class="cl"><span class="ln">905</span><span class="lc">      saveConfig(cfg);</span></div>
-<div class="cl"><span class="ln">906</span><span class="lc">      pushMessage(conv, { role: &#x27;user&#x27;, content: text });</span></div>
-<div class="cl"><span class="ln">907</span><span class="lc">      renderConvList();</span></div>
-<div class="cl"><span class="ln">908</span><span class="lc">      setTyping(true);</span></div>
-<div class="cl"><span class="ln">909</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">910</span><span class="lc">      if (!cfg.apiKey) {</span></div>
-<div class="cl"><span class="ln">911</span><span class="lc">        setTyping(false);</span></div>
-<div class="cl"><span class="ln">912</span><span class="lc">        pushMessage(conv, { role: &#x27;assistant&#x27;, content: &#x27;请先在设置中填写 API Key 与 baseURL。&#x27; });</span></div>
-<div class="cl"><span class="ln">913</span><span class="lc">        openSettings();</span></div>
-<div class="cl"><span class="ln">914</span><span class="lc">        return;</span></div>
-<div class="cl"><span class="ln">915</span><span class="lc">      }</span></div>
-<div class="cl"><span class="ln">916</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">917</span><span class="lc">      runRound(conv, cfg, 0);</span></div>
-<div class="cl"><span class="ln">918</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">919</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">920</span><span class="lc">    /* 清除会话的续接标记（AI 产出最终回答后调用） */</span></div>
-<div class="cl"><span class="ln">921</span><span class="lc">    function clearResumeMarks(conv) {</span></div>
-<div class="cl"><span class="ln">922</span><span class="lc">      var changed = false;</span></div>
-<div class="cl"><span class="ln">923</span><span class="lc">      conv.messages.forEach(function (m) {</span></div>
-<div class="cl"><span class="ln">924</span><span class="lc">        if (m.awaitingResume) { delete m.awaitingResume; changed = true; }</span></div>
-<div class="cl"><span class="ln">925</span><span class="lc">      });</span></div>
-<div class="cl"><span class="ln">926</span><span class="lc">      var mark = Store.get(&#x27;resume&#x27;, null);</span></div>
-<div class="cl"><span class="ln">927</span><span class="lc">      if (mark &amp;&amp; mark.convId === conv.id) Store.set(&#x27;resume&#x27;, null);</span></div>
-<div class="cl"><span class="ln">928</span><span class="lc">      if (changed) persist();</span></div>
-<div class="cl"><span class="ln">929</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">930</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">931</span><span class="lc">    /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */</span></div>
-<div class="cl"><span class="ln">932</span><span class="lc">    function runRound(conv, cfg, startRounds) {</span></div>
-<div class="cl"><span class="ln">933</span><span class="lc">      var rounds = startRounds || 0, MAX = 8;</span></div>
-<div class="cl"><span class="ln">934</span><span class="lc">      function round() {</span></div>
-<div class="cl"><span class="ln">935</span><span class="lc">        if (rounds &gt;= MAX) {</span></div>
-<div class="cl"><span class="ln">936</span><span class="lc">          setTyping(false);</span></div>
-<div class="cl"><span class="ln">937</span><span class="lc">          pushMessage(conv, { role: &#x27;assistant&#x27;, content: &#x27;（已达到工具调用次数上限）&#x27; });</span></div>
-<div class="cl"><span class="ln">938</span><span class="lc">          clearResumeMarks(conv);</span></div>
-<div class="cl"><span class="ln">939</span><span class="lc">          return;</span></div>
-<div class="cl"><span class="ln">940</span><span class="lc">        }</span></div>
-<div class="cl"><span class="ln">941</span><span class="lc">        var payload = {</span></div>
-<div class="cl"><span class="ln">942</span><span class="lc">          model: cfg.model,</span></div>
-<div class="cl"><span class="ln">943</span><span class="lc">          messages: buildMessages(conv, cfg),</span></div>
-<div class="cl"><span class="ln">944</span><span class="lc">          tools: TOOLS,</span></div>
-<div class="cl"><span class="ln">945</span><span class="lc">          tool_choice: &#x27;auto&#x27;,</span></div>
-<div class="cl"><span class="ln">946</span><span class="lc">          stream: !!cfg.useStream</span></div>
-<div class="cl"><span class="ln">947</span><span class="lc">        };</span></div>
-<div class="cl"><span class="ln">948</span><span class="lc">        if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || &#x27;medium&#x27;;</span></div>
-<div class="cl"><span class="ln">949</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">950</span><span class="lc">        var placeholder = { role: &#x27;assistant&#x27;, content: &#x27;&#x27;, tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: &#x27;&#x27; };</span></div>
-<div class="cl"><span class="ln">951</span><span class="lc">        conv.messages.push(placeholder);</span></div>
-<div class="cl"><span class="ln">952</span><span class="lc">        persist(); renderMessages();</span></div>
-<div class="cl"><span class="ln">953</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">954</span><span class="lc">        streamChat(payload, cfg,</span></div>
-<div class="cl"><span class="ln">955</span><span class="lc">          function (partial) { placeholder.content = partial; renderMessages(); },</span></div>
-<div class="cl"><span class="ln">956</span><span class="lc">          function (r) { placeholder.reasoning = r; renderMessages(); }</span></div>
-<div class="cl"><span class="ln">957</span><span class="lc">        ).then(function (res) {</span></div>
-<div class="cl"><span class="ln">958</span><span class="lc">          placeholder.content = res.content || placeholder.content;</span></div>
-<div class="cl"><span class="ln">959</span><span class="lc">          placeholder.reasoning = res.reasoning || placeholder.reasoning;</span></div>
-<div class="cl"><span class="ln">960</span><span class="lc">          placeholder.thinking = false; // 思考完成 → 显示「已思考」</span></div>
-<div class="cl"><span class="ln">961</span><span class="lc">          if (res.toolCalls &amp;&amp; res.toolCalls.length) {</span></div>
-<div class="cl"><span class="ln">962</span><span class="lc">            rounds++;</span></div>
-<div class="cl"><span class="ln">963</span><span class="lc">            // 导航类工具（跳转 / 模拟点击）可能导致换页：持久化标记以便新页面续接</span></div>
-<div class="cl"><span class="ln">964</span><span class="lc">            var hasNavTool = res.toolCalls.some(function (tc) {</span></div>
-<div class="cl"><span class="ln">965</span><span class="lc">              var n = tc.function &amp;&amp; tc.function.name;</span></div>
-<div class="cl"><span class="ln">966</span><span class="lc">              return n === &#x27;navigate&#x27; || n === &#x27;click_element&#x27;;</span></div>
-<div class="cl"><span class="ln">967</span><span class="lc">            });</span></div>
-<div class="cl"><span class="ln">968</span><span class="lc">            if (hasNavTool) {</span></div>
-<div class="cl"><span class="ln">969</span><span class="lc">              placeholder.awaitingResume = true;</span></div>
-<div class="cl"><span class="ln">970</span><span class="lc">              Store.set(&#x27;resume&#x27;, {</span></div>
-<div class="cl"><span class="ln">971</span><span class="lc">                convId: conv.id,</span></div>
-<div class="cl"><span class="ln">972</span><span class="lc">                panelOpen: !panel.classList.contains(&#x27;hidden&#x27;),</span></div>
-<div class="cl"><span class="ln">973</span><span class="lc">                ts: Date.now()</span></div>
-<div class="cl"><span class="ln">974</span><span class="lc">              });</span></div>
-<div class="cl"><span class="ln">975</span><span class="lc">              persist();</span></div>
-<div class="cl"><span class="ln">976</span><span class="lc">            }</span></div>
-<div class="cl"><span class="ln">977</span><span class="lc">            var chain = Promise.resolve();</span></div>
-<div class="cl"><span class="ln">978</span><span class="lc">            res.toolCalls.forEach(function (tc) {</span></div>
-<div class="cl"><span class="ln">979</span><span class="lc">              chain = chain.then(function () {</span></div>
-<div class="cl"><span class="ln">980</span><span class="lc">                var args = {};</span></div>
-<div class="cl"><span class="ln">981</span><span class="lc">                try { args = JSON.parse(tc.function.arguments || &#x27;{}&#x27;); } catch (e) {}</span></div>
-<div class="cl"><span class="ln">982</span><span class="lc">                toastMsg(&#x27;正在执行：&#x27; + (TOOL_LABEL[tc.function.name] || tc.function.name));</span></div>
-<div class="cl"><span class="ln">983</span><span class="lc">                return executeTool(tc.function.name, args).then(function (result) {</span></div>
-<div class="cl"><span class="ln">984</span><span class="lc">                  conv.messages.push({ role: &#x27;tool&#x27;, name: tc.function.name, tool_call_id: tc.id, content: result });</span></div>
-<div class="cl"><span class="ln">985</span><span class="lc">                  placeholder.tools.push({ name: tc.function.name, content: result });</span></div>
-<div class="cl"><span class="ln">986</span><span class="lc">                  persist(); renderMessages();</span></div>
-<div class="cl"><span class="ln">987</span><span class="lc">                });</span></div>
-<div class="cl"><span class="ln">988</span><span class="lc">              });</span></div>
-<div class="cl"><span class="ln">989</span><span class="lc">            });</span></div>
-<div class="cl"><span class="ln">990</span><span class="lc">            chain.then(function () {</span></div>
-<div class="cl"><span class="ln">991</span><span class="lc">              if (hasNavTool) {</span></div>
-<div class="cl"><span class="ln">992</span><span class="lc">                // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管</span></div>
-<div class="cl"><span class="ln">993</span><span class="lc">                setTimeout(function () { round(); }, 1200);</span></div>
-<div class="cl"><span class="ln">994</span><span class="lc">              } else {</span></div>
-<div class="cl"><span class="ln">995</span><span class="lc">                round();</span></div>
-<div class="cl"><span class="ln">996</span><span class="lc">              }</span></div>
-<div class="cl"><span class="ln">997</span><span class="lc">            }).catch(function (e) {</span></div>
-<div class="cl"><span class="ln">998</span><span class="lc">              setTyping(false);</span></div>
-<div class="cl"><span class="ln">999</span><span class="lc">              placeholder.content += &#x27;\n\n工具执行出错：&#x27; + e.message;</span></div>
-<div class="cl"><span class="ln">1000</span><span class="lc">              clearResumeMarks(conv);</span></div>
-<div class="cl"><span class="ln">1001</span><span class="lc">              persist(); renderMessages();</span></div>
-<div class="cl"><span class="ln">1002</span><span class="lc">            });</span></div>
-<div class="cl"><span class="ln">1003</span><span class="lc">          } else {</span></div>
-<div class="cl"><span class="ln">1004</span><span class="lc">            // 最终回答：清除续接标记</span></div>
-<div class="cl"><span class="ln">1005</span><span class="lc">            clearResumeMarks(conv);</span></div>
-<div class="cl"><span class="ln">1006</span><span class="lc">            setTyping(false);</span></div>
-<div class="cl"><span class="ln">1007</span><span class="lc">            persist(); renderMessages();</span></div>
-<div class="cl"><span class="ln">1008</span><span class="lc">          }</span></div>
-<div class="cl"><span class="ln">1009</span><span class="lc">        }).catch(function (e) {</span></div>
-<div class="cl"><span class="ln">1010</span><span class="lc">          setTyping(false);</span></div>
-<div class="cl"><span class="ln">1011</span><span class="lc">          placeholder.thinking = false;</span></div>
-<div class="cl"><span class="ln">1012</span><span class="lc">          placeholder.content = &#x27;请求失败：&#x27; + e.message;</span></div>
-<div class="cl"><span class="ln">1013</span><span class="lc">          clearResumeMarks(conv);</span></div>
-<div class="cl"><span class="ln">1014</span><span class="lc">          persist(); renderMessages();</span></div>
-<div class="cl"><span class="ln">1015</span><span class="lc">        });</span></div>
-<div class="cl"><span class="ln">1016</span><span class="lc">      }</span></div>
-<div class="cl"><span class="ln">1017</span><span class="lc">      round();</span></div>
-<div class="cl"><span class="ln">1018</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1019</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1020</span><span class="lc">    /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */</span></div>
-<div class="cl"><span class="ln">1021</span><span class="lc">    function tryResume() {</span></div>
-<div class="cl"><span class="ln">1022</span><span class="lc">      var mark = Store.get(&#x27;resume&#x27;, null);</span></div>
-<div class="cl"><span class="ln">1023</span><span class="lc">      if (!mark || !mark.convId || !mark.ts) return false;</span></div>
-<div class="cl"><span class="ln">1024</span><span class="lc">      // 过期标记（超过 10 分钟）直接丢弃，避免陈旧续接</span></div>
-<div class="cl"><span class="ln">1025</span><span class="lc">      if (Date.now() - mark.ts &gt; 10 * 60 * 1000) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
-<div class="cl"><span class="ln">1026</span><span class="lc">      var conv = null;</span></div>
-<div class="cl"><span class="ln">1027</span><span class="lc">      for (var i = 0; i &lt; conversations.length; i++) {</span></div>
-<div class="cl"><span class="ln">1028</span><span class="lc">        if (conversations[i].id === mark.convId) { conv = conversations[i]; break; }</span></div>
-<div class="cl"><span class="ln">1029</span><span class="lc">      }</span></div>
-<div class="cl"><span class="ln">1030</span><span class="lc">      if (!conv) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
-<div class="cl"><span class="ln">1031</span><span class="lc">      var hasPending = conv.messages.some(function (m) {</span></div>
-<div class="cl"><span class="ln">1032</span><span class="lc">        return m.role === &#x27;assistant&#x27; &amp;&amp; m.awaitingResume;</span></div>
-<div class="cl"><span class="ln">1033</span><span class="lc">      });</span></div>
-<div class="cl"><span class="ln">1034</span><span class="lc">      if (!hasPending) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
-<div class="cl"><span class="ln">1035</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1036</span><span class="lc">      // 恢复面板展开状态（跳转前是展开的，就重新展开）</span></div>
-<div class="cl"><span class="ln">1037</span><span class="lc">      if (mark.panelOpen &amp;&amp; panel.classList.contains(&#x27;hidden&#x27;)) openPanel();</span></div>
-<div class="cl"><span class="ln">1038</span><span class="lc">      // 标记已消费，立即清除；续接由本页接管</span></div>
-<div class="cl"><span class="ln">1039</span><span class="lc">      Store.set(&#x27;resume&#x27;, null);</span></div>
-<div class="cl"><span class="ln">1040</span><span class="lc">      conv.messages.forEach(function (m) { if (m.awaitingResume) delete m.awaitingResume; });</span></div>
-<div class="cl"><span class="ln">1041</span><span class="lc">      persist();</span></div>
-<div class="cl"><span class="ln">1042</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1043</span><span class="lc">      var cfg = getConfig();</span></div>
-<div class="cl"><span class="ln">1044</span><span class="lc">      if (!cfg.apiKey) { toastMsg(&#x27;续接暂停：请先在设置中填写 API Key&#x27;); renderMessages(); return false; }</span></div>
-<div class="cl"><span class="ln">1045</span><span class="lc">      setTyping(true);</span></div>
-<div class="cl"><span class="ln">1046</span><span class="lc">      toastMsg(&#x27;已恢复页面，AI 继续回答…&#x27;);</span></div>
-<div class="cl"><span class="ln">1047</span><span class="lc">      renderMessages();</span></div>
-<div class="cl"><span class="ln">1048</span><span class="lc">      // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页</span></div>
-<div class="cl"><span class="ln">1049</span><span class="lc">      runRound(conv, cfg, 0);</span></div>
-<div class="cl"><span class="ln">1050</span><span class="lc">      return true;</span></div>
-<div class="cl"><span class="ln">1051</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1052</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1053</span><span class="lc">    function makeTitle(text) {</span></div>
-<div class="cl"><span class="ln">1054</span><span class="lc">      var t = (text || &#x27;&#x27;).replace(/\s+/g, &#x27; &#x27;).trim();</span></div>
-<div class="cl"><span class="ln">1055</span><span class="lc">      return t.length &gt; 16 ? t.slice(0, 16) + &#x27;…&#x27; : (t || &#x27;新对话&#x27;);</span></div>
-<div class="cl"><span class="ln">1056</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1057</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1058</span><span class="lc">    /* ============ 设置 ============ */</span></div>
-<div class="cl"><span class="ln">1059</span><span class="lc">    var pendingCfg = null;</span></div>
-<div class="cl"><span class="ln">1060</span><span class="lc">    function renderPresetOptions(sel, val) {</span></div>
-<div class="cl"><span class="ln">1061</span><span class="lc">      sel.innerHTML = PRESETS.map(function (p) {</span></div>
-<div class="cl"><span class="ln">1062</span><span class="lc">        return &#x27;&lt;option value="&#x27; + p.id + &#x27;"&#x27; + (p.id === val ? &#x27; selected&#x27; : &#x27;&#x27;) + &#x27;&gt;&#x27; + p.name + &#x27;&lt;/option&gt;&#x27;;</span></div>
-<div class="cl"><span class="ln">1063</span><span class="lc">      }).join(&#x27;&#x27;);</span></div>
-<div class="cl"><span class="ln">1064</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1065</span><span class="lc">    function renderModelChips(models) {</span></div>
-<div class="cl"><span class="ln">1066</span><span class="lc">      $(&#x27;#s-models&#x27;).innerHTML = models.map(function (m, i) {</span></div>
-<div class="cl"><span class="ln">1067</span><span class="lc">        return &#x27;&lt;span class="aa-chip"&gt;&#x27; + esc(m) + &#x27;&lt;span class="x" data-rm="&#x27; + i + &#x27;"&gt;✕&lt;/span&gt;&lt;/span&gt;&#x27;;</span></div>
-<div class="cl"><span class="ln">1068</span><span class="lc">      }).join(&#x27;&#x27;) || &#x27;&lt;span style="font-size:12px;color:#9ca3af"&gt;暂无模型，请添加或拉取&lt;/span&gt;&#x27;;</span></div>
-<div class="cl"><span class="ln">1069</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1070</span><span class="lc">    function renderThemes() {</span></div>
-<div class="cl"><span class="ln">1071</span><span class="lc">      var host = $(&#x27;#s-themes&#x27;);</span></div>
-<div class="cl"><span class="ln">1072</span><span class="lc">      host.innerHTML = Object.keys(THEMES).map(function (key) {</span></div>
-<div class="cl"><span class="ln">1073</span><span class="lc">        var t = THEMES[key];</span></div>
-<div class="cl"><span class="ln">1074</span><span class="lc">        var active = key === pendingCfg.theme;</span></div>
-<div class="cl"><span class="ln">1075</span><span class="lc">        return &#x27;&lt;div class="aa-theme-dot&#x27; + (active ? &#x27; active&#x27; : &#x27;&#x27;) + &#x27;" data-theme="&#x27; + key + &#x27;" title="&#x27; + t.name + &#x27;"&#x27; +</span></div>
-<div class="cl"><span class="ln">1076</span><span class="lc">          &#x27; style="background:linear-gradient(135deg,&#x27; + t.c1 + &#x27;,&#x27; + t.c2 + &#x27;)"&gt;&lt;/div&gt;&#x27;;</span></div>
-<div class="cl"><span class="ln">1077</span><span class="lc">      }).join(&#x27;&#x27;);</span></div>
-<div class="cl"><span class="ln">1078</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1079</span><span class="lc">    function openSettings() {</span></div>
-<div class="cl"><span class="ln">1080</span><span class="lc">      pendingCfg = getConfig();</span></div>
-<div class="cl"><span class="ln">1081</span><span class="lc">      renderThemes();</span></div>
-<div class="cl"><span class="ln">1082</span><span class="lc">      renderPresetOptions($(&#x27;#s-preset&#x27;), pendingCfg.preset);</span></div>
-<div class="cl"><span class="ln">1083</span><span class="lc">      $(&#x27;#s-base&#x27;).value = pendingCfg.baseURL;</span></div>
-<div class="cl"><span class="ln">1084</span><span class="lc">      $(&#x27;#s-key&#x27;).value = pendingCfg.apiKey;</span></div>
-<div class="cl"><span class="ln">1085</span><span class="lc">      $(&#x27;#s-model&#x27;).value = pendingCfg.model;</span></div>
-<div class="cl"><span class="ln">1086</span><span class="lc">      $(&#x27;#s-exa&#x27;).value = pendingCfg.exaKey;</span></div>
-<div class="cl"><span class="ln">1087</span><span class="lc">      $(&#x27;#s-search&#x27;).value = pendingCfg.searchProvider || &#x27;exa-free&#x27;;</span></div>
-<div class="cl"><span class="ln">1088</span><span class="lc">      renderModelChips(pendingCfg.models || []);</span></div>
-<div class="cl"><span class="ln">1089</span><span class="lc">      $(&#x27;#s-inject&#x27;).className = &#x27;aa-toggle&#x27; + (pendingCfg.injectPage ? &#x27; on&#x27; : &#x27;&#x27;);</span></div>
-<div class="cl"><span class="ln">1090</span><span class="lc">      $(&#x27;#s-stream&#x27;).className = &#x27;aa-toggle&#x27; + (pendingCfg.useStream ? &#x27; on&#x27; : &#x27;&#x27;);</span></div>
-<div class="cl"><span class="ln">1091</span><span class="lc">      setmask.classList.add(&#x27;open&#x27;);</span></div>
-<div class="cl"><span class="ln">1092</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1093</span><span class="lc">    function closeSettings() { setmask.classList.remove(&#x27;open&#x27;); }</span></div>
-<div class="cl"><span class="ln">1094</span><span class="lc">    function saveSettings() {</span></div>
-<div class="cl"><span class="ln">1095</span><span class="lc">      var cfg = {</span></div>
-<div class="cl"><span class="ln">1096</span><span class="lc">        preset: $(&#x27;#s-preset&#x27;).value,</span></div>
-<div class="cl"><span class="ln">1097</span><span class="lc">        baseURL: $(&#x27;#s-base&#x27;).value.trim() || DEFAULT_CONFIG.baseURL,</span></div>
-<div class="cl"><span class="ln">1098</span><span class="lc">        apiKey: $(&#x27;#s-key&#x27;).value.trim(),</span></div>
-<div class="cl"><span class="ln">1099</span><span class="lc">        model: $(&#x27;#s-model&#x27;).value.trim() || DEFAULT_CONFIG.model,</span></div>
-<div class="cl"><span class="ln">1100</span><span class="lc">        models: pendingCfg.models || [],</span></div>
-<div class="cl"><span class="ln">1101</span><span class="lc">        thinking: pendingCfg.thinking,</span></div>
-<div class="cl"><span class="ln">1102</span><span class="lc">        thinkDepth: pendingCfg.thinkDepth || &#x27;medium&#x27;,</span></div>
-<div class="cl"><span class="ln">1103</span><span class="lc">        injectPage: $(&#x27;#s-inject&#x27;).classList.contains(&#x27;on&#x27;),</span></div>
-<div class="cl"><span class="ln">1104</span><span class="lc">        searchProvider: $(&#x27;#s-search&#x27;).value,</span></div>
-<div class="cl"><span class="ln">1105</span><span class="lc">        exaKey: $(&#x27;#s-exa&#x27;).value.trim(),</span></div>
-<div class="cl"><span class="ln">1106</span><span class="lc">        useStream: $(&#x27;#s-stream&#x27;).classList.contains(&#x27;on&#x27;),</span></div>
-<div class="cl"><span class="ln">1107</span><span class="lc">        theme: pendingCfg.theme || &#x27;teyvat&#x27;</span></div>
-<div class="cl"><span class="ln">1108</span><span class="lc">      };</span></div>
-<div class="cl"><span class="ln">1109</span><span class="lc">      if (!cfg.models.length) cfg.models = [cfg.model];</span></div>
-<div class="cl"><span class="ln">1110</span><span class="lc">      if (cfg.models.indexOf(cfg.model) === -1) cfg.models.unshift(cfg.model);</span></div>
-<div class="cl"><span class="ln">1111</span><span class="lc">      saveConfig(cfg);</span></div>
-<div class="cl"><span class="ln">1112</span><span class="lc">      applyTheme();</span></div>
-<div class="cl"><span class="ln">1113</span><span class="lc">      closeSettings(); refreshControls(); toastMsg(&#x27;设置已保存&#x27;);</span></div>
-<div class="cl"><span class="ln">1114</span><span class="lc">    }</span></div>
-<div class="cl"><span class="ln">1115</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1116</span><span class="lc">    $(&#x27;#s-themes&#x27;).addEventListener(&#x27;click&#x27;, function (e) {</span></div>
-<div class="cl"><span class="ln">1117</span><span class="lc">      var dot = e.target.closest(&#x27;[data-theme]&#x27;);</span></div>
-<div class="cl"><span class="ln">1118</span><span class="lc">      if (!dot) return;</span></div>
-<div class="cl"><span class="ln">1119</span><span class="lc">      pendingCfg.theme = dot.getAttribute(&#x27;data-theme&#x27;);</span></div>
-<div class="cl"><span class="ln">1120</span><span class="lc">      Array.prototype.forEach.call($(&#x27;#s-themes&#x27;).children, function (c) { c.classList.remove(&#x27;active&#x27;); });</span></div>
-<div class="cl"><span class="ln">1121</span><span class="lc">      dot.classList.add(&#x27;active&#x27;);</span></div>
-<div class="cl"><span class="ln">1122</span><span class="lc">      var cfg = getConfig(); cfg.theme = pendingCfg.theme; saveConfig(cfg); applyTheme();</span></div>
-<div class="cl"><span class="ln">1123</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1124</span><span class="lc">    $(&#x27;#s-preset&#x27;).addEventListener(&#x27;change&#x27;, function () {</span></div>
-<div class="cl"><span class="ln">1125</span><span class="lc">      var v = this.value;</span></div>
-<div class="cl"><span class="ln">1126</span><span class="lc">      var p = PRESETS.filter(function (x) { return x.id === v; })[0];</span></div>
-<div class="cl"><span class="ln">1127</span><span class="lc">      if (p &amp;&amp; p.id !== &#x27;custom&#x27;) {</span></div>
-<div class="cl"><span class="ln">1128</span><span class="lc">        $(&#x27;#s-base&#x27;).value = p.baseURL;</span></div>
-<div class="cl"><span class="ln">1129</span><span class="lc">        if (p.models &amp;&amp; p.models.length) { pendingCfg.models = p.models.slice(); renderModelChips(pendingCfg.models); $(&#x27;#s-model&#x27;).value = p.models[0]; }</span></div>
-<div class="cl"><span class="ln">1130</span><span class="lc">      }</span></div>
-<div class="cl"><span class="ln">1131</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1132</span><span class="lc">    $(&#x27;#s-addmodel&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
-<div class="cl"><span class="ln">1133</span><span class="lc">      var v = $(&#x27;#s-newmodel&#x27;).value.trim();</span></div>
-<div class="cl"><span class="ln">1134</span><span class="lc">      if (!v) return;</span></div>
-<div class="cl"><span class="ln">1135</span><span class="lc">      if (!pendingCfg.models) pendingCfg.models = [];</span></div>
-<div class="cl"><span class="ln">1136</span><span class="lc">      if (pendingCfg.models.indexOf(v) === -1) pendingCfg.models.push(v);</span></div>
-<div class="cl"><span class="ln">1137</span><span class="lc">      $(&#x27;#s-newmodel&#x27;).value = &#x27;&#x27;;</span></div>
-<div class="cl"><span class="ln">1138</span><span class="lc">      renderModelChips(pendingCfg.models);</span></div>
-<div class="cl"><span class="ln">1139</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1140</span><span class="lc">    $(&#x27;#s-models&#x27;).addEventListener(&#x27;click&#x27;, function (e) {</span></div>
-<div class="cl"><span class="ln">1141</span><span class="lc">      var rm = e.target.getAttribute(&#x27;data-rm&#x27;);</span></div>
-<div class="cl"><span class="ln">1142</span><span class="lc">      if (rm != null) { pendingCfg.models.splice(+rm, 1); renderModelChips(pendingCfg.models); }</span></div>
-<div class="cl"><span class="ln">1143</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1144</span><span class="lc">    $(&#x27;#s-fetchmodels&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
-<div class="cl"><span class="ln">1145</span><span class="lc">      var base = $(&#x27;#s-base&#x27;).value.trim(), key = $(&#x27;#s-key&#x27;).value.trim();</span></div>
-<div class="cl"><span class="ln">1146</span><span class="lc">      if (!base || !key) { toastMsg(&#x27;请先填写 baseURL 与 API Key&#x27;); return; }</span></div>
-<div class="cl"><span class="ln">1147</span><span class="lc">      toastMsg(&#x27;正在拉取模型…&#x27;);</span></div>
-<div class="cl"><span class="ln">1148</span><span class="lc">      httpRequest({ method: &#x27;GET&#x27;, url: normalizeBase(base) + &#x27;/models&#x27;, headers: { &#x27;Authorization&#x27;: &#x27;Bearer &#x27; + key } })</span></div>
-<div class="cl"><span class="ln">1149</span><span class="lc">        .then(function (r) {</span></div>
-<div class="cl"><span class="ln">1150</span><span class="lc">          var d = JSON.parse(r.text);</span></div>
-<div class="cl"><span class="ln">1151</span><span class="lc">          var ids = (d.data || []).map(function (m) { return m.id; }).filter(Boolean);</span></div>
-<div class="cl"><span class="ln">1152</span><span class="lc">          if (!ids.length) throw new Error(&#x27;未返回模型&#x27;);</span></div>
-<div class="cl"><span class="ln">1153</span><span class="lc">          pendingCfg.models = ids; renderModelChips(ids); $(&#x27;#s-model&#x27;).value = ids[0];</span></div>
-<div class="cl"><span class="ln">1154</span><span class="lc">          toastMsg(&#x27;拉取到 &#x27; + ids.length + &#x27; 个模型&#x27;);</span></div>
-<div class="cl"><span class="ln">1155</span><span class="lc">        }).catch(function (e) { toastMsg(&#x27;拉取失败：&#x27; + e.message); });</span></div>
-<div class="cl"><span class="ln">1156</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1157</span><span class="lc">    $(&#x27;#s-inject&#x27;).addEventListener(&#x27;click&#x27;, function () { this.classList.toggle(&#x27;on&#x27;); });</span></div>
-<div class="cl"><span class="ln">1158</span><span class="lc">    $(&#x27;#s-stream&#x27;).addEventListener(&#x27;click&#x27;, function () { this.classList.toggle(&#x27;on&#x27;); });</span></div>
-<div class="cl"><span class="ln">1159</span><span class="lc">    $(&#x27;#s-resetpos&#x27;).addEventListener(&#x27;click&#x27;, function () { resetPos(); toastMsg(&#x27;悬浮球位置已重置&#x27;); });</span></div>
-<div class="cl"><span class="ln">1160</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1161</span><span class="lc">    /* ============ 其余事件 ============ */</span></div>
-<div class="cl"><span class="ln">1162</span><span class="lc">    $(&#x27;#aa-close&#x27;).addEventListener(&#x27;click&#x27;, closePanel);</span></div>
-<div class="cl"><span class="ln">1163</span><span class="lc">    $(&#x27;#aa-menu&#x27;).addEventListener(&#x27;click&#x27;, function () { drawer.classList.add(&#x27;open&#x27;); renderConvList(); });</span></div>
-<div class="cl"><span class="ln">1164</span><span class="lc">    $(&#x27;#aa-mask&#x27;).addEventListener(&#x27;click&#x27;, function () { drawer.classList.remove(&#x27;open&#x27;); });</span></div>
-<div class="cl"><span class="ln">1165</span><span class="lc">    $(&#x27;#aa-setting&#x27;).addEventListener(&#x27;click&#x27;, openSettings);</span></div>
-<div class="cl"><span class="ln">1166</span><span class="lc">    $(&#x27;#s-cancel&#x27;).addEventListener(&#x27;click&#x27;, closeSettings);</span></div>
-<div class="cl"><span class="ln">1167</span><span class="lc">    $(&#x27;#s-save&#x27;).addEventListener(&#x27;click&#x27;, saveSettings);</span></div>
-<div class="cl"><span class="ln">1168</span><span class="lc">    sendBtn.addEventListener(&#x27;click&#x27;, doSend);</span></div>
-<div class="cl"><span class="ln">1169</span><span class="lc">    input.addEventListener(&#x27;keydown&#x27;, function (e) { if (e.key === &#x27;Enter&#x27; &amp;&amp; !e.shiftKey) { e.preventDefault(); doSend(); } });</span></div>
-<div class="cl"><span class="ln">1170</span><span class="lc">    thinkBtn.addEventListener(&#x27;click&#x27;, function () { var cfg = getConfig(); cfg.thinking = !cfg.thinking; saveConfig(cfg); refreshControls(); });</span></div>
-<div class="cl"><span class="ln">1171</span><span class="lc">    depthSel.addEventListener(&#x27;change&#x27;, function () { var cfg = getConfig(); cfg.thinkDepth = this.value; saveConfig(cfg); });</span></div>
-<div class="cl"><span class="ln">1172</span><span class="lc">    modelBtn.addEventListener(&#x27;click&#x27;, toggleModelMenu);</span></div>
-<div class="cl"><span class="ln">1173</span><span class="lc">    modelMenu.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
-<div class="cl"><span class="ln">1174</span><span class="lc">      var opt = e.target.closest(&#x27;[data-model]&#x27;);</span></div>
-<div class="cl"><span class="ln">1175</span><span class="lc">      if (!opt) return;</span></div>
-<div class="cl"><span class="ln">1176</span><span class="lc">      e.stopPropagation();</span></div>
-<div class="cl"><span class="ln">1177</span><span class="lc">      var cfg = getConfig();</span></div>
-<div class="cl"><span class="ln">1178</span><span class="lc">      cfg.model = opt.getAttribute(&#x27;data-model&#x27;);</span></div>
-<div class="cl"><span class="ln">1179</span><span class="lc">      saveConfig(cfg);</span></div>
-<div class="cl"><span class="ln">1180</span><span class="lc">      closeModelMenu();</span></div>
-<div class="cl"><span class="ln">1181</span><span class="lc">      refreshControls();</span></div>
-<div class="cl"><span class="ln">1182</span><span class="lc">      toastMsg(&#x27;已切换模型：&#x27; + cfg.model);</span></div>
-<div class="cl"><span class="ln">1183</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1184</span><span class="lc">    document.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
-<div class="cl"><span class="ln">1185</span><span class="lc">      if (!modelBox.contains(e.target)) closeModelMenu();</span></div>
-<div class="cl"><span class="ln">1186</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1187</span><span class="lc">    $(&#x27;#aa-new&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
-<div class="cl"><span class="ln">1188</span><span class="lc">      var c = newConversation();</span></div>
-<div class="cl"><span class="ln">1189</span><span class="lc">      conversations.unshift(c); currentId = c.id; persist();</span></div>
-<div class="cl"><span class="ln">1190</span><span class="lc">      renderMessages(); renderConvList(); drawer.classList.remove(&#x27;open&#x27;);</span></div>
-<div class="cl"><span class="ln">1191</span><span class="lc">      toastMsg(&#x27;已创建新对话&#x27;);</span></div>
-<div class="cl"><span class="ln">1192</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1193</span><span class="lc">    convlist.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
-<div class="cl"><span class="ln">1194</span><span class="lc">      var del = e.target.closest(&#x27;[data-del]&#x27;);</span></div>
-<div class="cl"><span class="ln">1195</span><span class="lc">      if (del) {</span></div>
-<div class="cl"><span class="ln">1196</span><span class="lc">        e.stopPropagation();</span></div>
-<div class="cl"><span class="ln">1197</span><span class="lc">        var id = del.getAttribute(&#x27;data-del&#x27;);</span></div>
-<div class="cl"><span class="ln">1198</span><span class="lc">        conversations = conversations.filter(function (c) { return c.id !== id; });</span></div>
-<div class="cl"><span class="ln">1199</span><span class="lc">        if (!conversations.length) conversations = [newConversation()];</span></div>
-<div class="cl"><span class="ln">1200</span><span class="lc">        if (currentId === id) currentId = conversations[0].id;</span></div>
-<div class="cl"><span class="ln">1201</span><span class="lc">        persist(); renderConvList(); renderMessages(); return;</span></div>
-<div class="cl"><span class="ln">1202</span><span class="lc">      }</span></div>
-<div class="cl"><span class="ln">1203</span><span class="lc">      var item = e.target.closest(&#x27;.aa-conv&#x27;);</span></div>
-<div class="cl"><span class="ln">1204</span><span class="lc">      if (item) { currentId = item.getAttribute(&#x27;data-id&#x27;); persist(); renderMessages(); renderConvList(); drawer.classList.remove(&#x27;open&#x27;); }</span></div>
-<div class="cl"><span class="ln">1205</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1206</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1207</span><span class="lc">    /* ============ 对外接口 ============ */</span></div>
-<div class="cl"><span class="ln">1208</span><span class="lc">    W.AIAssistant = {</span></div>
-<div class="cl"><span class="ln">1209</span><span class="lc">      open: openPanel, close: closePanel, openSettings: openSettings,</span></div>
-<div class="cl"><span class="ln">1210</span><span class="lc">      send: function (t) { input.value = t; doSend(); },</span></div>
-<div class="cl"><span class="ln">1211</span><span class="lc">      getState: function () { return { conversations: conversations, currentId: currentId, config: getConfig() }; },</span></div>
-<div class="cl"><span class="ln">1212</span><span class="lc">      seedDemo: function () { seedDemo(); },</span></div>
-<div class="cl"><span class="ln">1213</span><span class="lc">      resume: tryResume,</span></div>
-<div class="cl"><span class="ln">1214</span><span class="lc">      _typing: false</span></div>
-<div class="cl"><span class="ln">1215</span><span class="lc">    };</span></div>
-<div class="cl"><span class="ln">1216</span><span class="lc">    // 页面加载后自动检测续接标记（AI 跳转 / 点击换页场景）</span></div>
-<div class="cl"><span class="ln">1217</span><span class="lc">    tryResume();</span></div>
-<div class="cl"><span class="ln">1218</span><span class="lc">  }</span></div>
-<div class="cl"><span class="ln">1219</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1220</span><span class="lc">  /* ============ 演示数据（仅预览） ============ */</span></div>
-<div class="cl"><span class="ln">1221</span><span class="lc">  function seedDemo() {</span></div>
-<div class="cl"><span class="ln">1222</span><span class="lc">    Store.set(&#x27;pos&#x27;, &#x27;&#x27;);</span></div>
-<div class="cl"><span class="ln">1223</span><span class="lc">    Store.set(&#x27;resume&#x27;, null);</span></div>
-<div class="cl"><span class="ln">1224</span><span class="lc">    saveConfig({</span></div>
-<div class="cl"><span class="ln">1225</span><span class="lc">      preset: &#x27;deepseek&#x27;, baseURL: &#x27;https://api.deepseek.com&#x27;, apiKey: &#x27;sk-demo••••••••••••&#x27;,</span></div>
-<div class="cl"><span class="ln">1226</span><span class="lc">      model: &#x27;deepseek-reasoner&#x27;, models: [&#x27;deepseek-reasoner&#x27;, &#x27;deepseek-chat&#x27;, &#x27;qwen-plus&#x27;],</span></div>
-<div class="cl"><span class="ln">1227</span><span class="lc">      thinking: true, thinkDepth: &#x27;high&#x27;, injectPage: false, searchProvider: &#x27;exa-free&#x27;, exaKey: &#x27;&#x27;, useStream: true, theme: &#x27;teyvat&#x27;</span></div>
-<div class="cl"><span class="ln">1228</span><span class="lc">    });</span></div>
-<div class="cl"><span class="ln">1229</span><span class="lc">    conversations = [</span></div>
-<div class="cl"><span class="ln">1230</span><span class="lc">      { id: &#x27;demo1&#x27;, title: &#x27;网页总结 + 公式&#x27;, createdAt: Date.now() - 3600000, updatedAt: Date.now() - 3500000, messages: [</span></div>
-<div class="cl"><span class="ln">1231</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;总结这个网页，并用公式说明它的核心算法复杂度 $O(n\\log n)$&#x27; },</span></div>
-<div class="cl"><span class="ln">1232</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: false, thinkDepth: &#x27;high&#x27;,</span></div>
-<div class="cl"><span class="ln">1233</span><span class="lc">          reasoning: &#x27;用户想让我总结网页内容并解释算法复杂度。我需要先调用 read_page 工具读取当前页面正文，提取关键点（Via 安装脚本、GM_setValue 持久化、工具注入），然后用 LaTeX 写出复杂度递推式。&#x27;,</span></div>
-<div class="cl"><span class="ln">1234</span><span class="lc">          tools: [ { name: &#x27;read_page&#x27;, content: JSON.stringify({ success: true, title: &#x27;2026 移动端浏览器脚本开发指南&#x27;, url: &#x27;https://example.com/guide&#x27;, content: &#x27;本文介绍了在移动端 Via 浏览器中使用用户脚本的方法……&#x27;, truncated: false }, null, 2) } ],</span></div>
-<div class="cl"><span class="ln">1235</span><span class="lc">          content: &#x27;已读取当前网页，核心内容如下：\n\n### 一、Via 中运行脚本\n移动端 Via 浏览器可加载油猴脚本实现页面增强。\n\n### 二、关键能力\n- 使用 `GM_setValue` 做**跨页面持久化**\n- 工具注入：读网页、点击、跳转、搜索\n\n排序算法的复杂度为 $O(n\\log n)$，其递推式：\n\n$$T(n) = 2T(n/2) + O(n)$$\n\n需要我展开讲解吗？&#x27; }</span></div>
-<div class="cl"><span class="ln">1236</span><span class="lc">      ] },</span></div>
-<div class="cl"><span class="ln">1237</span><span class="lc">      { id: &#x27;demo2&#x27;, title: &#x27;Exa 免费搜索&#x27;, createdAt: Date.now() - 7200000, updatedAt: Date.now() - 7100000, messages: [</span></div>
-<div class="cl"><span class="ln">1238</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;用 Exa 免费搜索油猴脚本教程&#x27; },</span></div>
-<div class="cl"><span class="ln">1239</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: true, thinkDepth: &#x27;medium&#x27;,</span></div>
-<div class="cl"><span class="ln">1240</span><span class="lc">          reasoning: &#x27;用户要找油猴脚本教程，我应该调用联网搜索工具。当前配置为 Exa 免费无密钥模式，先搜索「油猴脚本 教程」，再整理出最相关的结果。&#x27;,</span></div>
-<div class="cl"><span class="ln">1241</span><span class="lc">          tools: [ { name: &#x27;web_search&#x27;, content: JSON.stringify({ success: true, provider: &#x27;Exa（免费无密钥）&#x27;, results: &#x27;Title: via浏览器怎么装油猴\nURL: https://www.bilibili.com/read/cv15087166/\nHighlights: 介绍 Via 安装油猴脚本的方法…&#x27; }, null, 2) } ],</span></div>
-<div class="cl"><span class="ln">1242</span><span class="lc">          content: &#x27;正在搜索并整理结果…&#x27; }</span></div>
-<div class="cl"><span class="ln">1243</span><span class="lc">      ] },</span></div>
-<div class="cl"><span class="ln">1244</span><span class="lc">      { id: &#x27;demo4&#x27;, title: &#x27;跨页续接 · 跳转后继续&#x27;, createdAt: Date.now() - 1800000, updatedAt: Date.now() - 1700000, messages: [</span></div>
-<div class="cl"><span class="ln">1245</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;打开 Via 教程的下一页，然后总结新页面讲了什么&#x27; },</span></div>
-<div class="cl"><span class="ln">1246</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: false, thinkDepth: &#x27;high&#x27;,</span></div>
-<div class="cl"><span class="ln">1247</span><span class="lc">          reasoning: &#x27;用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。&#x27;,</span></div>
-<div class="cl"><span class="ln">1248</span><span class="lc">          tools: [ { name: &#x27;navigate&#x27;, content: JSON.stringify({ success: true, url: &#x27;https://example.com/guide?page=2&#x27;, note: &#x27;即将跳转 · 已保存续接标记&#x27;, resumed: true }, null, 2) } ],</span></div>
-<div class="cl"><span class="ln">1249</span><span class="lc">          content: &#x27;正在跳转到下一页…（已保存续接标记）&#x27; },</span></div>
-<div class="cl"><span class="ln">1250</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: false, thinkDepth: &#x27;high&#x27;,</span></div>
-<div class="cl"><span class="ln">1251</span><span class="lc">          reasoning: &#x27;已在新页面自动恢复面板。用户开启了网页注入，我已拿到新页面正文，直接继续之前的总结任务。续接标记已清除。&#x27;,</span></div>
-<div class="cl"><span class="ln">1252</span><span class="lc">          content: &#x27;已到达新页面并**自动继续**之前的回答：\n\n### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复\n\n跳转标记已清除，对话无缝衔接。&#x27; }</span></div>
+<div class="cl"><span class="ln">885</span><span class="lc">        if (m.role === &#x27;user&#x27;) out.push({ role: &#x27;user&#x27;, content: m.content || &#x27;&#x27; });</span></div>
+<div class="cl"><span class="ln">886</span><span class="lc">        else if (m.role === &#x27;assistant&#x27;) {</span></div>
+<div class="cl"><span class="ln">887</span><span class="lc">          // 多轮工具调用（含多次跳转换页续接）必须回传 tool_calls，否则 API 报 tool_call_id 匹配错误</span></div>
+<div class="cl"><span class="ln">888</span><span class="lc">          var am = { role: &#x27;assistant&#x27;, content: m.content || &#x27;&#x27; };</span></div>
+<div class="cl"><span class="ln">889</span><span class="lc">          if (m.apiToolCalls &amp;&amp; m.apiToolCalls.length) am.tool_calls = m.apiToolCalls;</span></div>
+<div class="cl"><span class="ln">890</span><span class="lc">          out.push(am);</span></div>
+<div class="cl"><span class="ln">891</span><span class="lc">        }</span></div>
+<div class="cl"><span class="ln">892</span><span class="lc">        else if (m.role === &#x27;tool&#x27;) out.push({ role: &#x27;tool&#x27;, tool_call_id: m.tool_call_id, content: m.content || &#x27;&#x27; });</span></div>
+<div class="cl"><span class="ln">893</span><span class="lc">      });</span></div>
+<div class="cl"><span class="ln">894</span><span class="lc">      return out;</span></div>
+<div class="cl"><span class="ln">895</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">896</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">897</span><span class="lc">    function pushMessage(conv, m) {</span></div>
+<div class="cl"><span class="ln">898</span><span class="lc">      conv.messages.push(m);</span></div>
+<div class="cl"><span class="ln">899</span><span class="lc">      conv.updatedAt = Date.now();</span></div>
+<div class="cl"><span class="ln">900</span><span class="lc">      persist();</span></div>
+<div class="cl"><span class="ln">901</span><span class="lc">      renderMessages();</span></div>
+<div class="cl"><span class="ln">902</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">903</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">904</span><span class="lc">    function doSend() {</span></div>
+<div class="cl"><span class="ln">905</span><span class="lc">      var text = input.value.trim();</span></div>
+<div class="cl"><span class="ln">906</span><span class="lc">      if (!text || (W.AIAssistant &amp;&amp; W.AIAssistant._typing)) return;</span></div>
+<div class="cl"><span class="ln">907</span><span class="lc">      input.value = &#x27;&#x27;;</span></div>
+<div class="cl"><span class="ln">908</span><span class="lc">      var conv = currentConv();</span></div>
+<div class="cl"><span class="ln">909</span><span class="lc">      if (!conv.messages.length) conv.title = makeTitle(text);</span></div>
+<div class="cl"><span class="ln">910</span><span class="lc">      var cfg = getConfig();</span></div>
+<div class="cl"><span class="ln">911</span><span class="lc">      saveConfig(cfg);</span></div>
+<div class="cl"><span class="ln">912</span><span class="lc">      pushMessage(conv, { role: &#x27;user&#x27;, content: text });</span></div>
+<div class="cl"><span class="ln">913</span><span class="lc">      renderConvList();</span></div>
+<div class="cl"><span class="ln">914</span><span class="lc">      setTyping(true);</span></div>
+<div class="cl"><span class="ln">915</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">916</span><span class="lc">      if (!cfg.apiKey) {</span></div>
+<div class="cl"><span class="ln">917</span><span class="lc">        setTyping(false);</span></div>
+<div class="cl"><span class="ln">918</span><span class="lc">        pushMessage(conv, { role: &#x27;assistant&#x27;, content: &#x27;请先在设置中填写 API Key 与 baseURL。&#x27; });</span></div>
+<div class="cl"><span class="ln">919</span><span class="lc">        openSettings();</span></div>
+<div class="cl"><span class="ln">920</span><span class="lc">        return;</span></div>
+<div class="cl"><span class="ln">921</span><span class="lc">      }</span></div>
+<div class="cl"><span class="ln">922</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">923</span><span class="lc">      runRound(conv, cfg, 0);</span></div>
+<div class="cl"><span class="ln">924</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">925</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">926</span><span class="lc">    /* 清除会话的续接标记（AI 产出最终回答后调用） */</span></div>
+<div class="cl"><span class="ln">927</span><span class="lc">    function clearResumeMarks(conv) {</span></div>
+<div class="cl"><span class="ln">928</span><span class="lc">      var changed = false;</span></div>
+<div class="cl"><span class="ln">929</span><span class="lc">      conv.messages.forEach(function (m) {</span></div>
+<div class="cl"><span class="ln">930</span><span class="lc">        if (m.awaitingResume) { delete m.awaitingResume; changed = true; }</span></div>
+<div class="cl"><span class="ln">931</span><span class="lc">      });</span></div>
+<div class="cl"><span class="ln">932</span><span class="lc">      var mark = Store.get(&#x27;resume&#x27;, null);</span></div>
+<div class="cl"><span class="ln">933</span><span class="lc">      if (mark &amp;&amp; mark.convId === conv.id) Store.set(&#x27;resume&#x27;, null);</span></div>
+<div class="cl"><span class="ln">934</span><span class="lc">      if (changed) persist();</span></div>
+<div class="cl"><span class="ln">935</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">936</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">937</span><span class="lc">    /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */</span></div>
+<div class="cl"><span class="ln">938</span><span class="lc">    function runRound(conv, cfg, startRounds) {</span></div>
+<div class="cl"><span class="ln">939</span><span class="lc">      var rounds = startRounds || 0, MAX = 30;</span></div>
+<div class="cl"><span class="ln">940</span><span class="lc">      function round() {</span></div>
+<div class="cl"><span class="ln">941</span><span class="lc">        if (rounds &gt;= MAX) {</span></div>
+<div class="cl"><span class="ln">942</span><span class="lc">          setTyping(false);</span></div>
+<div class="cl"><span class="ln">943</span><span class="lc">          pushMessage(conv, { role: &#x27;assistant&#x27;, content: &#x27;（已达到工具调用次数上限）&#x27; });</span></div>
+<div class="cl"><span class="ln">944</span><span class="lc">          clearResumeMarks(conv);</span></div>
+<div class="cl"><span class="ln">945</span><span class="lc">          return;</span></div>
+<div class="cl"><span class="ln">946</span><span class="lc">        }</span></div>
+<div class="cl"><span class="ln">947</span><span class="lc">        var payload = {</span></div>
+<div class="cl"><span class="ln">948</span><span class="lc">          model: cfg.model,</span></div>
+<div class="cl"><span class="ln">949</span><span class="lc">          messages: buildMessages(conv, cfg),</span></div>
+<div class="cl"><span class="ln">950</span><span class="lc">          tools: TOOLS,</span></div>
+<div class="cl"><span class="ln">951</span><span class="lc">          tool_choice: &#x27;auto&#x27;,</span></div>
+<div class="cl"><span class="ln">952</span><span class="lc">          stream: !!cfg.useStream</span></div>
+<div class="cl"><span class="ln">953</span><span class="lc">        };</span></div>
+<div class="cl"><span class="ln">954</span><span class="lc">        if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || &#x27;medium&#x27;;</span></div>
+<div class="cl"><span class="ln">955</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">956</span><span class="lc">        var placeholder = { role: &#x27;assistant&#x27;, content: &#x27;&#x27;, tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: &#x27;&#x27; };</span></div>
+<div class="cl"><span class="ln">957</span><span class="lc">        conv.messages.push(placeholder);</span></div>
+<div class="cl"><span class="ln">958</span><span class="lc">        persist(); renderMessages();</span></div>
+<div class="cl"><span class="ln">959</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">960</span><span class="lc">        streamChat(payload, cfg,</span></div>
+<div class="cl"><span class="ln">961</span><span class="lc">          function (partial) { placeholder.content = partial; renderMessages(); },</span></div>
+<div class="cl"><span class="ln">962</span><span class="lc">          function (r) { placeholder.reasoning = r; renderMessages(); }</span></div>
+<div class="cl"><span class="ln">963</span><span class="lc">        ).then(function (res) {</span></div>
+<div class="cl"><span class="ln">964</span><span class="lc">          placeholder.content = res.content || placeholder.content;</span></div>
+<div class="cl"><span class="ln">965</span><span class="lc">          placeholder.reasoning = res.reasoning || placeholder.reasoning;</span></div>
+<div class="cl"><span class="ln">966</span><span class="lc">          placeholder.thinking = false; // 思考完成 → 显示「已思考」</span></div>
+<div class="cl"><span class="ln">967</span><span class="lc">          if (res.toolCalls &amp;&amp; res.toolCalls.length) {</span></div>
+<div class="cl"><span class="ln">968</span><span class="lc">            rounds++;</span></div>
+<div class="cl"><span class="ln">969</span><span class="lc">            // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id</span></div>
+<div class="cl"><span class="ln">970</span><span class="lc">            placeholder.apiToolCalls = res.toolCalls;</span></div>
+<div class="cl"><span class="ln">971</span><span class="lc">            // 导航类工具（跳转 / 模拟点击）可能导致换页：持久化标记以便新页面续接</span></div>
+<div class="cl"><span class="ln">972</span><span class="lc">            var hasNavTool = res.toolCalls.some(function (tc) {</span></div>
+<div class="cl"><span class="ln">973</span><span class="lc">              var n = tc.function &amp;&amp; tc.function.name;</span></div>
+<div class="cl"><span class="ln">974</span><span class="lc">              return n === &#x27;navigate&#x27; || n === &#x27;click_element&#x27;;</span></div>
+<div class="cl"><span class="ln">975</span><span class="lc">            });</span></div>
+<div class="cl"><span class="ln">976</span><span class="lc">            if (hasNavTool) {</span></div>
+<div class="cl"><span class="ln">977</span><span class="lc">              placeholder.awaitingResume = true;</span></div>
+<div class="cl"><span class="ln">978</span><span class="lc">              Store.set(&#x27;resume&#x27;, {</span></div>
+<div class="cl"><span class="ln">979</span><span class="lc">                convId: conv.id,</span></div>
+<div class="cl"><span class="ln">980</span><span class="lc">                panelOpen: !panel.classList.contains(&#x27;hidden&#x27;),</span></div>
+<div class="cl"><span class="ln">981</span><span class="lc">                rounds: rounds,</span></div>
+<div class="cl"><span class="ln">982</span><span class="lc">                ts: Date.now()</span></div>
+<div class="cl"><span class="ln">983</span><span class="lc">              });</span></div>
+<div class="cl"><span class="ln">984</span><span class="lc">              persist();</span></div>
+<div class="cl"><span class="ln">985</span><span class="lc">            }</span></div>
+<div class="cl"><span class="ln">986</span><span class="lc">            var chain = Promise.resolve();</span></div>
+<div class="cl"><span class="ln">987</span><span class="lc">            res.toolCalls.forEach(function (tc) {</span></div>
+<div class="cl"><span class="ln">988</span><span class="lc">              chain = chain.then(function () {</span></div>
+<div class="cl"><span class="ln">989</span><span class="lc">                var args = {};</span></div>
+<div class="cl"><span class="ln">990</span><span class="lc">                try { args = JSON.parse(tc.function.arguments || &#x27;{}&#x27;); } catch (e) {}</span></div>
+<div class="cl"><span class="ln">991</span><span class="lc">                toastMsg(&#x27;正在执行：&#x27; + (TOOL_LABEL[tc.function.name] || tc.function.name));</span></div>
+<div class="cl"><span class="ln">992</span><span class="lc">                return executeTool(tc.function.name, args).then(function (result) {</span></div>
+<div class="cl"><span class="ln">993</span><span class="lc">                  conv.messages.push({ role: &#x27;tool&#x27;, name: tc.function.name, tool_call_id: tc.id, content: result });</span></div>
+<div class="cl"><span class="ln">994</span><span class="lc">                  placeholder.tools.push({ name: tc.function.name, content: result });</span></div>
+<div class="cl"><span class="ln">995</span><span class="lc">                  persist(); renderMessages();</span></div>
+<div class="cl"><span class="ln">996</span><span class="lc">                });</span></div>
+<div class="cl"><span class="ln">997</span><span class="lc">              });</span></div>
+<div class="cl"><span class="ln">998</span><span class="lc">            });</span></div>
+<div class="cl"><span class="ln">999</span><span class="lc">            chain.then(function () {</span></div>
+<div class="cl"><span class="ln">1000</span><span class="lc">              if (hasNavTool) {</span></div>
+<div class="cl"><span class="ln">1001</span><span class="lc">                // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管</span></div>
+<div class="cl"><span class="ln">1002</span><span class="lc">                setTimeout(function () { round(); }, 1200);</span></div>
+<div class="cl"><span class="ln">1003</span><span class="lc">              } else {</span></div>
+<div class="cl"><span class="ln">1004</span><span class="lc">                round();</span></div>
+<div class="cl"><span class="ln">1005</span><span class="lc">              }</span></div>
+<div class="cl"><span class="ln">1006</span><span class="lc">            }).catch(function (e) {</span></div>
+<div class="cl"><span class="ln">1007</span><span class="lc">              setTyping(false);</span></div>
+<div class="cl"><span class="ln">1008</span><span class="lc">              placeholder.content += &#x27;\n\n工具执行出错：&#x27; + e.message;</span></div>
+<div class="cl"><span class="ln">1009</span><span class="lc">              clearResumeMarks(conv);</span></div>
+<div class="cl"><span class="ln">1010</span><span class="lc">              persist(); renderMessages();</span></div>
+<div class="cl"><span class="ln">1011</span><span class="lc">            });</span></div>
+<div class="cl"><span class="ln">1012</span><span class="lc">          } else {</span></div>
+<div class="cl"><span class="ln">1013</span><span class="lc">            // 最终回答：清除续接标记</span></div>
+<div class="cl"><span class="ln">1014</span><span class="lc">            clearResumeMarks(conv);</span></div>
+<div class="cl"><span class="ln">1015</span><span class="lc">            setTyping(false);</span></div>
+<div class="cl"><span class="ln">1016</span><span class="lc">            persist(); renderMessages();</span></div>
+<div class="cl"><span class="ln">1017</span><span class="lc">          }</span></div>
+<div class="cl"><span class="ln">1018</span><span class="lc">        }).catch(function (e) {</span></div>
+<div class="cl"><span class="ln">1019</span><span class="lc">          setTyping(false);</span></div>
+<div class="cl"><span class="ln">1020</span><span class="lc">          placeholder.thinking = false;</span></div>
+<div class="cl"><span class="ln">1021</span><span class="lc">          placeholder.content = &#x27;请求失败：&#x27; + e.message;</span></div>
+<div class="cl"><span class="ln">1022</span><span class="lc">          clearResumeMarks(conv);</span></div>
+<div class="cl"><span class="ln">1023</span><span class="lc">          persist(); renderMessages();</span></div>
+<div class="cl"><span class="ln">1024</span><span class="lc">        });</span></div>
+<div class="cl"><span class="ln">1025</span><span class="lc">      }</span></div>
+<div class="cl"><span class="ln">1026</span><span class="lc">      round();</span></div>
+<div class="cl"><span class="ln">1027</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1028</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1029</span><span class="lc">    /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */</span></div>
+<div class="cl"><span class="ln">1030</span><span class="lc">    function tryResume() {</span></div>
+<div class="cl"><span class="ln">1031</span><span class="lc">      var mark = Store.get(&#x27;resume&#x27;, null);</span></div>
+<div class="cl"><span class="ln">1032</span><span class="lc">      if (!mark || !mark.convId || !mark.ts) return false;</span></div>
+<div class="cl"><span class="ln">1033</span><span class="lc">      // 过期标记（超过 10 分钟）直接丢弃，避免陈旧续接</span></div>
+<div class="cl"><span class="ln">1034</span><span class="lc">      if (Date.now() - mark.ts &gt; 10 * 60 * 1000) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
+<div class="cl"><span class="ln">1035</span><span class="lc">      var conv = null;</span></div>
+<div class="cl"><span class="ln">1036</span><span class="lc">      for (var i = 0; i &lt; conversations.length; i++) {</span></div>
+<div class="cl"><span class="ln">1037</span><span class="lc">        if (conversations[i].id === mark.convId) { conv = conversations[i]; break; }</span></div>
+<div class="cl"><span class="ln">1038</span><span class="lc">      }</span></div>
+<div class="cl"><span class="ln">1039</span><span class="lc">      if (!conv) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
+<div class="cl"><span class="ln">1040</span><span class="lc">      var hasPending = conv.messages.some(function (m) {</span></div>
+<div class="cl"><span class="ln">1041</span><span class="lc">        return m.role === &#x27;assistant&#x27; &amp;&amp; m.awaitingResume;</span></div>
+<div class="cl"><span class="ln">1042</span><span class="lc">      });</span></div>
+<div class="cl"><span class="ln">1043</span><span class="lc">      if (!hasPending) { Store.set(&#x27;resume&#x27;, null); return false; }</span></div>
+<div class="cl"><span class="ln">1044</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1045</span><span class="lc">      // 恢复面板展开状态（跳转前是展开的，就重新展开）</span></div>
+<div class="cl"><span class="ln">1046</span><span class="lc">      if (mark.panelOpen &amp;&amp; panel.classList.contains(&#x27;hidden&#x27;)) openPanel();</span></div>
+<div class="cl"><span class="ln">1047</span><span class="lc">      // 标记已消费，立即清除；续接由本页接管</span></div>
+<div class="cl"><span class="ln">1048</span><span class="lc">      Store.set(&#x27;resume&#x27;, null);</span></div>
+<div class="cl"><span class="ln">1049</span><span class="lc">      conv.messages.forEach(function (m) { if (m.awaitingResume) delete m.awaitingResume; });</span></div>
+<div class="cl"><span class="ln">1050</span><span class="lc">      persist();</span></div>
+<div class="cl"><span class="ln">1051</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1052</span><span class="lc">      var cfg = getConfig();</span></div>
+<div class="cl"><span class="ln">1053</span><span class="lc">      if (!cfg.apiKey) { toastMsg(&#x27;续接暂停：请先在设置中填写 API Key&#x27;); renderMessages(); return false; }</span></div>
+<div class="cl"><span class="ln">1054</span><span class="lc">      setTyping(true);</span></div>
+<div class="cl"><span class="ln">1055</span><span class="lc">      toastMsg(&#x27;已恢复页面，AI 继续回答…&#x27;);</span></div>
+<div class="cl"><span class="ln">1056</span><span class="lc">      renderMessages();</span></div>
+<div class="cl"><span class="ln">1057</span><span class="lc">      // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页</span></div>
+<div class="cl"><span class="ln">1058</span><span class="lc">      // 继承上一页的轮次计数，保证多次跳转时上限保护跨页生效</span></div>
+<div class="cl"><span class="ln">1059</span><span class="lc">      runRound(conv, cfg, mark.rounds || 0);</span></div>
+<div class="cl"><span class="ln">1060</span><span class="lc">      return true;</span></div>
+<div class="cl"><span class="ln">1061</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1062</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1063</span><span class="lc">    function makeTitle(text) {</span></div>
+<div class="cl"><span class="ln">1064</span><span class="lc">      var t = (text || &#x27;&#x27;).replace(/\s+/g, &#x27; &#x27;).trim();</span></div>
+<div class="cl"><span class="ln">1065</span><span class="lc">      return t.length &gt; 16 ? t.slice(0, 16) + &#x27;…&#x27; : (t || &#x27;新对话&#x27;);</span></div>
+<div class="cl"><span class="ln">1066</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1067</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1068</span><span class="lc">    /* ============ 设置 ============ */</span></div>
+<div class="cl"><span class="ln">1069</span><span class="lc">    var pendingCfg = null;</span></div>
+<div class="cl"><span class="ln">1070</span><span class="lc">    function renderPresetOptions(sel, val) {</span></div>
+<div class="cl"><span class="ln">1071</span><span class="lc">      sel.innerHTML = PRESETS.map(function (p) {</span></div>
+<div class="cl"><span class="ln">1072</span><span class="lc">        return &#x27;&lt;option value="&#x27; + p.id + &#x27;"&#x27; + (p.id === val ? &#x27; selected&#x27; : &#x27;&#x27;) + &#x27;&gt;&#x27; + p.name + &#x27;&lt;/option&gt;&#x27;;</span></div>
+<div class="cl"><span class="ln">1073</span><span class="lc">      }).join(&#x27;&#x27;);</span></div>
+<div class="cl"><span class="ln">1074</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1075</span><span class="lc">    function renderModelChips(models) {</span></div>
+<div class="cl"><span class="ln">1076</span><span class="lc">      $(&#x27;#s-models&#x27;).innerHTML = models.map(function (m, i) {</span></div>
+<div class="cl"><span class="ln">1077</span><span class="lc">        return &#x27;&lt;span class="aa-chip"&gt;&#x27; + esc(m) + &#x27;&lt;span class="x" data-rm="&#x27; + i + &#x27;"&gt;✕&lt;/span&gt;&lt;/span&gt;&#x27;;</span></div>
+<div class="cl"><span class="ln">1078</span><span class="lc">      }).join(&#x27;&#x27;) || &#x27;&lt;span style="font-size:12px;color:#9ca3af"&gt;暂无模型，请添加或拉取&lt;/span&gt;&#x27;;</span></div>
+<div class="cl"><span class="ln">1079</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1080</span><span class="lc">    function renderThemes() {</span></div>
+<div class="cl"><span class="ln">1081</span><span class="lc">      var host = $(&#x27;#s-themes&#x27;);</span></div>
+<div class="cl"><span class="ln">1082</span><span class="lc">      host.innerHTML = Object.keys(THEMES).map(function (key) {</span></div>
+<div class="cl"><span class="ln">1083</span><span class="lc">        var t = THEMES[key];</span></div>
+<div class="cl"><span class="ln">1084</span><span class="lc">        var active = key === pendingCfg.theme;</span></div>
+<div class="cl"><span class="ln">1085</span><span class="lc">        return &#x27;&lt;div class="aa-theme-dot&#x27; + (active ? &#x27; active&#x27; : &#x27;&#x27;) + &#x27;" data-theme="&#x27; + key + &#x27;" title="&#x27; + t.name + &#x27;"&#x27; +</span></div>
+<div class="cl"><span class="ln">1086</span><span class="lc">          &#x27; style="background:linear-gradient(135deg,&#x27; + t.c1 + &#x27;,&#x27; + t.c2 + &#x27;)"&gt;&lt;/div&gt;&#x27;;</span></div>
+<div class="cl"><span class="ln">1087</span><span class="lc">      }).join(&#x27;&#x27;);</span></div>
+<div class="cl"><span class="ln">1088</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1089</span><span class="lc">    function openSettings() {</span></div>
+<div class="cl"><span class="ln">1090</span><span class="lc">      pendingCfg = getConfig();</span></div>
+<div class="cl"><span class="ln">1091</span><span class="lc">      renderThemes();</span></div>
+<div class="cl"><span class="ln">1092</span><span class="lc">      renderPresetOptions($(&#x27;#s-preset&#x27;), pendingCfg.preset);</span></div>
+<div class="cl"><span class="ln">1093</span><span class="lc">      $(&#x27;#s-base&#x27;).value = pendingCfg.baseURL;</span></div>
+<div class="cl"><span class="ln">1094</span><span class="lc">      $(&#x27;#s-key&#x27;).value = pendingCfg.apiKey;</span></div>
+<div class="cl"><span class="ln">1095</span><span class="lc">      $(&#x27;#s-model&#x27;).value = pendingCfg.model;</span></div>
+<div class="cl"><span class="ln">1096</span><span class="lc">      $(&#x27;#s-exa&#x27;).value = pendingCfg.exaKey;</span></div>
+<div class="cl"><span class="ln">1097</span><span class="lc">      $(&#x27;#s-search&#x27;).value = pendingCfg.searchProvider || &#x27;exa-free&#x27;;</span></div>
+<div class="cl"><span class="ln">1098</span><span class="lc">      renderModelChips(pendingCfg.models || []);</span></div>
+<div class="cl"><span class="ln">1099</span><span class="lc">      $(&#x27;#s-inject&#x27;).className = &#x27;aa-toggle&#x27; + (pendingCfg.injectPage ? &#x27; on&#x27; : &#x27;&#x27;);</span></div>
+<div class="cl"><span class="ln">1100</span><span class="lc">      $(&#x27;#s-stream&#x27;).className = &#x27;aa-toggle&#x27; + (pendingCfg.useStream ? &#x27; on&#x27; : &#x27;&#x27;);</span></div>
+<div class="cl"><span class="ln">1101</span><span class="lc">      setmask.classList.add(&#x27;open&#x27;);</span></div>
+<div class="cl"><span class="ln">1102</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1103</span><span class="lc">    function closeSettings() { setmask.classList.remove(&#x27;open&#x27;); }</span></div>
+<div class="cl"><span class="ln">1104</span><span class="lc">    function saveSettings() {</span></div>
+<div class="cl"><span class="ln">1105</span><span class="lc">      var cfg = {</span></div>
+<div class="cl"><span class="ln">1106</span><span class="lc">        preset: $(&#x27;#s-preset&#x27;).value,</span></div>
+<div class="cl"><span class="ln">1107</span><span class="lc">        baseURL: $(&#x27;#s-base&#x27;).value.trim() || DEFAULT_CONFIG.baseURL,</span></div>
+<div class="cl"><span class="ln">1108</span><span class="lc">        apiKey: $(&#x27;#s-key&#x27;).value.trim(),</span></div>
+<div class="cl"><span class="ln">1109</span><span class="lc">        model: $(&#x27;#s-model&#x27;).value.trim() || DEFAULT_CONFIG.model,</span></div>
+<div class="cl"><span class="ln">1110</span><span class="lc">        models: pendingCfg.models || [],</span></div>
+<div class="cl"><span class="ln">1111</span><span class="lc">        thinking: pendingCfg.thinking,</span></div>
+<div class="cl"><span class="ln">1112</span><span class="lc">        thinkDepth: pendingCfg.thinkDepth || &#x27;medium&#x27;,</span></div>
+<div class="cl"><span class="ln">1113</span><span class="lc">        injectPage: $(&#x27;#s-inject&#x27;).classList.contains(&#x27;on&#x27;),</span></div>
+<div class="cl"><span class="ln">1114</span><span class="lc">        searchProvider: $(&#x27;#s-search&#x27;).value,</span></div>
+<div class="cl"><span class="ln">1115</span><span class="lc">        exaKey: $(&#x27;#s-exa&#x27;).value.trim(),</span></div>
+<div class="cl"><span class="ln">1116</span><span class="lc">        useStream: $(&#x27;#s-stream&#x27;).classList.contains(&#x27;on&#x27;),</span></div>
+<div class="cl"><span class="ln">1117</span><span class="lc">        theme: pendingCfg.theme || &#x27;teyvat&#x27;</span></div>
+<div class="cl"><span class="ln">1118</span><span class="lc">      };</span></div>
+<div class="cl"><span class="ln">1119</span><span class="lc">      if (!cfg.models.length) cfg.models = [cfg.model];</span></div>
+<div class="cl"><span class="ln">1120</span><span class="lc">      if (cfg.models.indexOf(cfg.model) === -1) cfg.models.unshift(cfg.model);</span></div>
+<div class="cl"><span class="ln">1121</span><span class="lc">      saveConfig(cfg);</span></div>
+<div class="cl"><span class="ln">1122</span><span class="lc">      applyTheme();</span></div>
+<div class="cl"><span class="ln">1123</span><span class="lc">      closeSettings(); refreshControls(); toastMsg(&#x27;设置已保存&#x27;);</span></div>
+<div class="cl"><span class="ln">1124</span><span class="lc">    }</span></div>
+<div class="cl"><span class="ln">1125</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1126</span><span class="lc">    $(&#x27;#s-themes&#x27;).addEventListener(&#x27;click&#x27;, function (e) {</span></div>
+<div class="cl"><span class="ln">1127</span><span class="lc">      var dot = e.target.closest(&#x27;[data-theme]&#x27;);</span></div>
+<div class="cl"><span class="ln">1128</span><span class="lc">      if (!dot) return;</span></div>
+<div class="cl"><span class="ln">1129</span><span class="lc">      pendingCfg.theme = dot.getAttribute(&#x27;data-theme&#x27;);</span></div>
+<div class="cl"><span class="ln">1130</span><span class="lc">      Array.prototype.forEach.call($(&#x27;#s-themes&#x27;).children, function (c) { c.classList.remove(&#x27;active&#x27;); });</span></div>
+<div class="cl"><span class="ln">1131</span><span class="lc">      dot.classList.add(&#x27;active&#x27;);</span></div>
+<div class="cl"><span class="ln">1132</span><span class="lc">      var cfg = getConfig(); cfg.theme = pendingCfg.theme; saveConfig(cfg); applyTheme();</span></div>
+<div class="cl"><span class="ln">1133</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1134</span><span class="lc">    $(&#x27;#s-preset&#x27;).addEventListener(&#x27;change&#x27;, function () {</span></div>
+<div class="cl"><span class="ln">1135</span><span class="lc">      var v = this.value;</span></div>
+<div class="cl"><span class="ln">1136</span><span class="lc">      var p = PRESETS.filter(function (x) { return x.id === v; })[0];</span></div>
+<div class="cl"><span class="ln">1137</span><span class="lc">      if (p &amp;&amp; p.id !== &#x27;custom&#x27;) {</span></div>
+<div class="cl"><span class="ln">1138</span><span class="lc">        $(&#x27;#s-base&#x27;).value = p.baseURL;</span></div>
+<div class="cl"><span class="ln">1139</span><span class="lc">        if (p.models &amp;&amp; p.models.length) { pendingCfg.models = p.models.slice(); renderModelChips(pendingCfg.models); $(&#x27;#s-model&#x27;).value = p.models[0]; }</span></div>
+<div class="cl"><span class="ln">1140</span><span class="lc">      }</span></div>
+<div class="cl"><span class="ln">1141</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1142</span><span class="lc">    $(&#x27;#s-addmodel&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
+<div class="cl"><span class="ln">1143</span><span class="lc">      var v = $(&#x27;#s-newmodel&#x27;).value.trim();</span></div>
+<div class="cl"><span class="ln">1144</span><span class="lc">      if (!v) return;</span></div>
+<div class="cl"><span class="ln">1145</span><span class="lc">      if (!pendingCfg.models) pendingCfg.models = [];</span></div>
+<div class="cl"><span class="ln">1146</span><span class="lc">      if (pendingCfg.models.indexOf(v) === -1) pendingCfg.models.push(v);</span></div>
+<div class="cl"><span class="ln">1147</span><span class="lc">      $(&#x27;#s-newmodel&#x27;).value = &#x27;&#x27;;</span></div>
+<div class="cl"><span class="ln">1148</span><span class="lc">      renderModelChips(pendingCfg.models);</span></div>
+<div class="cl"><span class="ln">1149</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1150</span><span class="lc">    $(&#x27;#s-models&#x27;).addEventListener(&#x27;click&#x27;, function (e) {</span></div>
+<div class="cl"><span class="ln">1151</span><span class="lc">      var rm = e.target.getAttribute(&#x27;data-rm&#x27;);</span></div>
+<div class="cl"><span class="ln">1152</span><span class="lc">      if (rm != null) { pendingCfg.models.splice(+rm, 1); renderModelChips(pendingCfg.models); }</span></div>
+<div class="cl"><span class="ln">1153</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1154</span><span class="lc">    $(&#x27;#s-fetchmodels&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
+<div class="cl"><span class="ln">1155</span><span class="lc">      var base = $(&#x27;#s-base&#x27;).value.trim(), key = $(&#x27;#s-key&#x27;).value.trim();</span></div>
+<div class="cl"><span class="ln">1156</span><span class="lc">      if (!base || !key) { toastMsg(&#x27;请先填写 baseURL 与 API Key&#x27;); return; }</span></div>
+<div class="cl"><span class="ln">1157</span><span class="lc">      toastMsg(&#x27;正在拉取模型…&#x27;);</span></div>
+<div class="cl"><span class="ln">1158</span><span class="lc">      httpRequest({ method: &#x27;GET&#x27;, url: normalizeBase(base) + &#x27;/models&#x27;, headers: { &#x27;Authorization&#x27;: &#x27;Bearer &#x27; + key } })</span></div>
+<div class="cl"><span class="ln">1159</span><span class="lc">        .then(function (r) {</span></div>
+<div class="cl"><span class="ln">1160</span><span class="lc">          var d = JSON.parse(r.text);</span></div>
+<div class="cl"><span class="ln">1161</span><span class="lc">          var ids = (d.data || []).map(function (m) { return m.id; }).filter(Boolean);</span></div>
+<div class="cl"><span class="ln">1162</span><span class="lc">          if (!ids.length) throw new Error(&#x27;未返回模型&#x27;);</span></div>
+<div class="cl"><span class="ln">1163</span><span class="lc">          pendingCfg.models = ids; renderModelChips(ids); $(&#x27;#s-model&#x27;).value = ids[0];</span></div>
+<div class="cl"><span class="ln">1164</span><span class="lc">          toastMsg(&#x27;拉取到 &#x27; + ids.length + &#x27; 个模型&#x27;);</span></div>
+<div class="cl"><span class="ln">1165</span><span class="lc">        }).catch(function (e) { toastMsg(&#x27;拉取失败：&#x27; + e.message); });</span></div>
+<div class="cl"><span class="ln">1166</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1167</span><span class="lc">    $(&#x27;#s-inject&#x27;).addEventListener(&#x27;click&#x27;, function () { this.classList.toggle(&#x27;on&#x27;); });</span></div>
+<div class="cl"><span class="ln">1168</span><span class="lc">    $(&#x27;#s-stream&#x27;).addEventListener(&#x27;click&#x27;, function () { this.classList.toggle(&#x27;on&#x27;); });</span></div>
+<div class="cl"><span class="ln">1169</span><span class="lc">    $(&#x27;#s-resetpos&#x27;).addEventListener(&#x27;click&#x27;, function () { resetPos(); toastMsg(&#x27;悬浮球位置已重置&#x27;); });</span></div>
+<div class="cl"><span class="ln">1170</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1171</span><span class="lc">    /* ============ 其余事件 ============ */</span></div>
+<div class="cl"><span class="ln">1172</span><span class="lc">    $(&#x27;#aa-close&#x27;).addEventListener(&#x27;click&#x27;, closePanel);</span></div>
+<div class="cl"><span class="ln">1173</span><span class="lc">    $(&#x27;#aa-menu&#x27;).addEventListener(&#x27;click&#x27;, function () { drawer.classList.add(&#x27;open&#x27;); renderConvList(); });</span></div>
+<div class="cl"><span class="ln">1174</span><span class="lc">    $(&#x27;#aa-mask&#x27;).addEventListener(&#x27;click&#x27;, function () { drawer.classList.remove(&#x27;open&#x27;); });</span></div>
+<div class="cl"><span class="ln">1175</span><span class="lc">    $(&#x27;#aa-setting&#x27;).addEventListener(&#x27;click&#x27;, openSettings);</span></div>
+<div class="cl"><span class="ln">1176</span><span class="lc">    $(&#x27;#s-cancel&#x27;).addEventListener(&#x27;click&#x27;, closeSettings);</span></div>
+<div class="cl"><span class="ln">1177</span><span class="lc">    $(&#x27;#s-save&#x27;).addEventListener(&#x27;click&#x27;, saveSettings);</span></div>
+<div class="cl"><span class="ln">1178</span><span class="lc">    sendBtn.addEventListener(&#x27;click&#x27;, doSend);</span></div>
+<div class="cl"><span class="ln">1179</span><span class="lc">    input.addEventListener(&#x27;keydown&#x27;, function (e) { if (e.key === &#x27;Enter&#x27; &amp;&amp; !e.shiftKey) { e.preventDefault(); doSend(); } });</span></div>
+<div class="cl"><span class="ln">1180</span><span class="lc">    thinkBtn.addEventListener(&#x27;click&#x27;, function () { var cfg = getConfig(); cfg.thinking = !cfg.thinking; saveConfig(cfg); refreshControls(); });</span></div>
+<div class="cl"><span class="ln">1181</span><span class="lc">    depthSel.addEventListener(&#x27;change&#x27;, function () { var cfg = getConfig(); cfg.thinkDepth = this.value; saveConfig(cfg); });</span></div>
+<div class="cl"><span class="ln">1182</span><span class="lc">    modelBtn.addEventListener(&#x27;click&#x27;, toggleModelMenu);</span></div>
+<div class="cl"><span class="ln">1183</span><span class="lc">    modelMenu.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
+<div class="cl"><span class="ln">1184</span><span class="lc">      var opt = e.target.closest(&#x27;[data-model]&#x27;);</span></div>
+<div class="cl"><span class="ln">1185</span><span class="lc">      if (!opt) return;</span></div>
+<div class="cl"><span class="ln">1186</span><span class="lc">      e.stopPropagation();</span></div>
+<div class="cl"><span class="ln">1187</span><span class="lc">      var cfg = getConfig();</span></div>
+<div class="cl"><span class="ln">1188</span><span class="lc">      cfg.model = opt.getAttribute(&#x27;data-model&#x27;);</span></div>
+<div class="cl"><span class="ln">1189</span><span class="lc">      saveConfig(cfg);</span></div>
+<div class="cl"><span class="ln">1190</span><span class="lc">      closeModelMenu();</span></div>
+<div class="cl"><span class="ln">1191</span><span class="lc">      refreshControls();</span></div>
+<div class="cl"><span class="ln">1192</span><span class="lc">      toastMsg(&#x27;已切换模型：&#x27; + cfg.model);</span></div>
+<div class="cl"><span class="ln">1193</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1194</span><span class="lc">    document.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
+<div class="cl"><span class="ln">1195</span><span class="lc">      if (!modelBox.contains(e.target)) closeModelMenu();</span></div>
+<div class="cl"><span class="ln">1196</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1197</span><span class="lc">    $(&#x27;#aa-new&#x27;).addEventListener(&#x27;click&#x27;, function () {</span></div>
+<div class="cl"><span class="ln">1198</span><span class="lc">      var c = newConversation();</span></div>
+<div class="cl"><span class="ln">1199</span><span class="lc">      conversations.unshift(c); currentId = c.id; persist();</span></div>
+<div class="cl"><span class="ln">1200</span><span class="lc">      renderMessages(); renderConvList(); drawer.classList.remove(&#x27;open&#x27;);</span></div>
+<div class="cl"><span class="ln">1201</span><span class="lc">      toastMsg(&#x27;已创建新对话&#x27;);</span></div>
+<div class="cl"><span class="ln">1202</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1203</span><span class="lc">    convlist.addEventListener(&#x27;click&#x27;, function (e) {</span></div>
+<div class="cl"><span class="ln">1204</span><span class="lc">      var del = e.target.closest(&#x27;[data-del]&#x27;);</span></div>
+<div class="cl"><span class="ln">1205</span><span class="lc">      if (del) {</span></div>
+<div class="cl"><span class="ln">1206</span><span class="lc">        e.stopPropagation();</span></div>
+<div class="cl"><span class="ln">1207</span><span class="lc">        var id = del.getAttribute(&#x27;data-del&#x27;);</span></div>
+<div class="cl"><span class="ln">1208</span><span class="lc">        conversations = conversations.filter(function (c) { return c.id !== id; });</span></div>
+<div class="cl"><span class="ln">1209</span><span class="lc">        if (!conversations.length) conversations = [newConversation()];</span></div>
+<div class="cl"><span class="ln">1210</span><span class="lc">        if (currentId === id) currentId = conversations[0].id;</span></div>
+<div class="cl"><span class="ln">1211</span><span class="lc">        persist(); renderConvList(); renderMessages(); return;</span></div>
+<div class="cl"><span class="ln">1212</span><span class="lc">      }</span></div>
+<div class="cl"><span class="ln">1213</span><span class="lc">      var item = e.target.closest(&#x27;.aa-conv&#x27;);</span></div>
+<div class="cl"><span class="ln">1214</span><span class="lc">      if (item) { currentId = item.getAttribute(&#x27;data-id&#x27;); persist(); renderMessages(); renderConvList(); drawer.classList.remove(&#x27;open&#x27;); }</span></div>
+<div class="cl"><span class="ln">1215</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1216</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1217</span><span class="lc">    /* ============ 对外接口 ============ */</span></div>
+<div class="cl"><span class="ln">1218</span><span class="lc">    W.AIAssistant = {</span></div>
+<div class="cl"><span class="ln">1219</span><span class="lc">      open: openPanel, close: closePanel, openSettings: openSettings,</span></div>
+<div class="cl"><span class="ln">1220</span><span class="lc">      send: function (t) { input.value = t; doSend(); },</span></div>
+<div class="cl"><span class="ln">1221</span><span class="lc">      getState: function () { return { conversations: conversations, currentId: currentId, config: getConfig() }; },</span></div>
+<div class="cl"><span class="ln">1222</span><span class="lc">      seedDemo: function () { seedDemo(); },</span></div>
+<div class="cl"><span class="ln">1223</span><span class="lc">      resume: tryResume,</span></div>
+<div class="cl"><span class="ln">1224</span><span class="lc">      _typing: false</span></div>
+<div class="cl"><span class="ln">1225</span><span class="lc">    };</span></div>
+<div class="cl"><span class="ln">1226</span><span class="lc">    // 页面加载后自动检测续接标记（AI 跳转 / 点击换页场景）</span></div>
+<div class="cl"><span class="ln">1227</span><span class="lc">    tryResume();</span></div>
+<div class="cl"><span class="ln">1228</span><span class="lc">  }</span></div>
+<div class="cl"><span class="ln">1229</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1230</span><span class="lc">  /* ============ 演示数据（仅预览） ============ */</span></div>
+<div class="cl"><span class="ln">1231</span><span class="lc">  function seedDemo() {</span></div>
+<div class="cl"><span class="ln">1232</span><span class="lc">    Store.set(&#x27;pos&#x27;, &#x27;&#x27;);</span></div>
+<div class="cl"><span class="ln">1233</span><span class="lc">    Store.set(&#x27;resume&#x27;, null);</span></div>
+<div class="cl"><span class="ln">1234</span><span class="lc">    saveConfig({</span></div>
+<div class="cl"><span class="ln">1235</span><span class="lc">      preset: &#x27;deepseek&#x27;, baseURL: &#x27;https://api.deepseek.com&#x27;, apiKey: &#x27;sk-demo••••••••••••&#x27;,</span></div>
+<div class="cl"><span class="ln">1236</span><span class="lc">      model: &#x27;deepseek-reasoner&#x27;, models: [&#x27;deepseek-reasoner&#x27;, &#x27;deepseek-chat&#x27;, &#x27;qwen-plus&#x27;],</span></div>
+<div class="cl"><span class="ln">1237</span><span class="lc">      thinking: true, thinkDepth: &#x27;high&#x27;, injectPage: false, searchProvider: &#x27;exa-free&#x27;, exaKey: &#x27;&#x27;, useStream: true, theme: &#x27;teyvat&#x27;</span></div>
+<div class="cl"><span class="ln">1238</span><span class="lc">    });</span></div>
+<div class="cl"><span class="ln">1239</span><span class="lc">    conversations = [</span></div>
+<div class="cl"><span class="ln">1240</span><span class="lc">      { id: &#x27;demo1&#x27;, title: &#x27;网页总结 + 公式&#x27;, createdAt: Date.now() - 3600000, updatedAt: Date.now() - 3500000, messages: [</span></div>
+<div class="cl"><span class="ln">1241</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;总结这个网页，并用公式说明它的核心算法复杂度 $O(n\\log n)$&#x27; },</span></div>
+<div class="cl"><span class="ln">1242</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: false, thinkDepth: &#x27;high&#x27;,</span></div>
+<div class="cl"><span class="ln">1243</span><span class="lc">          reasoning: &#x27;用户想让我总结网页内容并解释算法复杂度。我需要先调用 read_page 工具读取当前页面正文，提取关键点（Via 安装脚本、GM_setValue 持久化、工具注入），然后用 LaTeX 写出复杂度递推式。&#x27;,</span></div>
+<div class="cl"><span class="ln">1244</span><span class="lc">          tools: [ { name: &#x27;read_page&#x27;, content: JSON.stringify({ success: true, title: &#x27;2026 移动端浏览器脚本开发指南&#x27;, url: &#x27;https://example.com/guide&#x27;, content: &#x27;本文介绍了在移动端 Via 浏览器中使用用户脚本的方法……&#x27;, truncated: false }, null, 2) } ],</span></div>
+<div class="cl"><span class="ln">1245</span><span class="lc">          content: &#x27;已读取当前网页，核心内容如下：\n\n### 一、Via 中运行脚本\n移动端 Via 浏览器可加载油猴脚本实现页面增强。\n\n### 二、关键能力\n- 使用 `GM_setValue` 做**跨页面持久化**\n- 工具注入：读网页、点击、跳转、搜索\n\n排序算法的复杂度为 $O(n\\log n)$，其递推式：\n\n$$T(n) = 2T(n/2) + O(n)$$\n\n需要我展开讲解吗？&#x27; }</span></div>
+<div class="cl"><span class="ln">1246</span><span class="lc">      ] },</span></div>
+<div class="cl"><span class="ln">1247</span><span class="lc">      { id: &#x27;demo2&#x27;, title: &#x27;Exa 免费搜索&#x27;, createdAt: Date.now() - 7200000, updatedAt: Date.now() - 7100000, messages: [</span></div>
+<div class="cl"><span class="ln">1248</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;用 Exa 免费搜索油猴脚本教程&#x27; },</span></div>
+<div class="cl"><span class="ln">1249</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: true, thinkDepth: &#x27;medium&#x27;,</span></div>
+<div class="cl"><span class="ln">1250</span><span class="lc">          reasoning: &#x27;用户要找油猴脚本教程，我应该调用联网搜索工具。当前配置为 Exa 免费无密钥模式，先搜索「油猴脚本 教程」，再整理出最相关的结果。&#x27;,</span></div>
+<div class="cl"><span class="ln">1251</span><span class="lc">          tools: [ { name: &#x27;web_search&#x27;, content: JSON.stringify({ success: true, provider: &#x27;Exa（免费无密钥）&#x27;, results: &#x27;Title: via浏览器怎么装油猴\nURL: https://www.bilibili.com/read/cv15087166/\nHighlights: 介绍 Via 安装油猴脚本的方法…&#x27; }, null, 2) } ],</span></div>
+<div class="cl"><span class="ln">1252</span><span class="lc">          content: &#x27;正在搜索并整理结果…&#x27; }</span></div>
 <div class="cl"><span class="ln">1253</span><span class="lc">      ] },</span></div>
-<div class="cl"><span class="ln">1254</span><span class="lc">      { id: &#x27;demo3&#x27;, title: &#x27;新对话&#x27;, createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }</span></div>
-<div class="cl"><span class="ln">1255</span><span class="lc">    ];</span></div>
-<div class="cl"><span class="ln">1256</span><span class="lc">    currentId = &#x27;demo1&#x27;;</span></div>
-<div class="cl"><span class="ln">1257</span><span class="lc">    persist();</span></div>
-<div class="cl"><span class="ln">1258</span><span class="lc">  }</span></div>
-<div class="cl"><span class="ln">1259</span><span class="lc"></span></div>
-<div class="cl"><span class="ln">1260</span><span class="lc">  /* ============ 初始化 ============ */</span></div>
-<div class="cl"><span class="ln">1261</span><span class="lc">  injectStyle();</span></div>
-<div class="cl"><span class="ln">1262</span><span class="lc">  buildUI();</span></div>
-<div class="cl"><span class="ln">1263</span><span class="lc">  applyTheme();</span></div>
-<div class="cl"><span class="ln">1264</span><span class="lc">})();</span></div>
+<div class="cl"><span class="ln">1254</span><span class="lc">      { id: &#x27;demo4&#x27;, title: &#x27;跨页续接 · 跳转后继续&#x27;, createdAt: Date.now() - 1800000, updatedAt: Date.now() - 1700000, messages: [</span></div>
+<div class="cl"><span class="ln">1255</span><span class="lc">        { role: &#x27;user&#x27;, content: &#x27;打开 Via 教程的下一页，然后总结新页面讲了什么&#x27; },</span></div>
+<div class="cl"><span class="ln">1256</span><span class="lc">        { role: &#x27;assistant&#x27;, think: true, thinking: false, thinkDepth: &#x27;high&#x27;,</span></div>
+<div class="cl"><span class="ln">1257</span><span class="lc">          reasoning: &#x27;用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。到达新页面后我读取了正文，整理出下面的要点。&#x27;,</span></div>
+<div class="cl"><span class="ln">1258</span><span class="lc">          tools: [ { name: &#x27;navigate&#x27;, content: JSON.stringify({ success: true, url: &#x27;https://example.com/guide?page=2&#x27;, resumed: true }, null, 2) } ],</span></div>
+<div class="cl"><span class="ln">1259</span><span class="lc">          content: &#x27;### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复&#x27; }</span></div>
+<div class="cl"><span class="ln">1260</span><span class="lc">      ] },</span></div>
+<div class="cl"><span class="ln">1261</span><span class="lc">      { id: &#x27;demo3&#x27;, title: &#x27;新对话&#x27;, createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }</span></div>
+<div class="cl"><span class="ln">1262</span><span class="lc">    ];</span></div>
+<div class="cl"><span class="ln">1263</span><span class="lc">    currentId = &#x27;demo1&#x27;;</span></div>
+<div class="cl"><span class="ln">1264</span><span class="lc">    persist();</span></div>
+<div class="cl"><span class="ln">1265</span><span class="lc">  }</span></div>
+<div class="cl"><span class="ln">1266</span><span class="lc"></span></div>
+<div class="cl"><span class="ln">1267</span><span class="lc">  /* ============ 初始化 ============ */</span></div>
+<div class="cl"><span class="ln">1268</span><span class="lc">  injectStyle();</span></div>
+<div class="cl"><span class="ln">1269</span><span class="lc">  buildUI();</span></div>
+<div class="cl"><span class="ln">1270</span><span class="lc">  applyTheme();</span></div>
+<div class="cl"><span class="ln">1271</span><span class="lc">})();</span></div>
 </div>
 </div>
 <script>

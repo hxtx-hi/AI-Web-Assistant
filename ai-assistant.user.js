@@ -882,7 +882,13 @@
                  '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title + pageInfo
       }];
       conv.messages.forEach(function (m) {
-        if (m.role === 'user' || m.role === 'assistant') out.push({ role: m.role, content: m.content || '' });
+        if (m.role === 'user') out.push({ role: 'user', content: m.content || '' });
+        else if (m.role === 'assistant') {
+          // 多轮工具调用（含多次跳转换页续接）必须回传 tool_calls，否则 API 报 tool_call_id 匹配错误
+          var am = { role: 'assistant', content: m.content || '' };
+          if (m.apiToolCalls && m.apiToolCalls.length) am.tool_calls = m.apiToolCalls;
+          out.push(am);
+        }
         else if (m.role === 'tool') out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' });
       });
       return out;
@@ -930,7 +936,7 @@
 
     /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
     function runRound(conv, cfg, startRounds) {
-      var rounds = startRounds || 0, MAX = 8;
+      var rounds = startRounds || 0, MAX = 30;
       function round() {
         if (rounds >= MAX) {
           setTyping(false);
@@ -960,6 +966,8 @@
           placeholder.thinking = false; // 思考完成 → 显示「已思考」
           if (res.toolCalls && res.toolCalls.length) {
             rounds++;
+            // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id
+            placeholder.apiToolCalls = res.toolCalls;
             // 导航类工具（跳转 / 模拟点击）可能导致换页：持久化标记以便新页面续接
             var hasNavTool = res.toolCalls.some(function (tc) {
               var n = tc.function && tc.function.name;
@@ -970,6 +978,7 @@
               Store.set('resume', {
                 convId: conv.id,
                 panelOpen: !panel.classList.contains('hidden'),
+                rounds: rounds,
                 ts: Date.now()
               });
               persist();
@@ -1046,7 +1055,8 @@
       toastMsg('已恢复页面，AI 继续回答…');
       renderMessages();
       // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页
-      runRound(conv, cfg, 0);
+      // 继承上一页的轮次计数，保证多次跳转时上限保护跨页生效
+      runRound(conv, cfg, mark.rounds || 0);
       return true;
     }
 
@@ -1244,12 +1254,9 @@
       { id: 'demo4', title: '跨页续接 · 跳转后继续', createdAt: Date.now() - 1800000, updatedAt: Date.now() - 1700000, messages: [
         { role: 'user', content: '打开 Via 教程的下一页，然后总结新页面讲了什么' },
         { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
-          reasoning: '用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。',
-          tools: [ { name: 'navigate', content: JSON.stringify({ success: true, url: 'https://example.com/guide?page=2', note: '即将跳转 · 已保存续接标记', resumed: true }, null, 2) } ],
-          content: '正在跳转到下一页…（已保存续接标记）' },
-        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
-          reasoning: '已在新页面自动恢复面板。用户开启了网页注入，我已拿到新页面正文，直接继续之前的总结任务。续接标记已清除。',
-          content: '已到达新页面并**自动继续**之前的回答：\n\n### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复\n\n跳转标记已清除，对话无缝衔接。' }
+          reasoning: '用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。到达新页面后我读取了正文，整理出下面的要点。',
+          tools: [ { name: 'navigate', content: JSON.stringify({ success: true, url: 'https://example.com/guide?page=2', resumed: true }, null, 2) } ],
+          content: '### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复' }
       ] },
       { id: 'demo3', title: '新对话', createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }
     ];
