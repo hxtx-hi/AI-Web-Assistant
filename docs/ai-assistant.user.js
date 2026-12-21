@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.1.0
-// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索
+// @version      2.2.0
+// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / AI 工具跨页续接
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
@@ -21,6 +21,8 @@
  * - 思考行：思考中显示「思考中…」，完成显示「已思考」，点击可展开思考过程（思考中也可展开）
  * - 流式输出（SSE），失败自动回退打字机模拟；思考过程 reasoning_content 同步渲染
  * - Markdown + LaTeX 公式、工具调用折叠成一行、网页注入开关、多厂商预设、模型管理、Exa 免费无密钥搜索
+ * - v2.2：AI 调用跳转/点击类工具换页后，持久化标记 + 恢复悬浮球状态 + 新页自动续接回答（网页注入开启则注入新页内容）
+ * - v2.2：悬浮球图标改为斜体粗体「AI」，不再沿用原神美化的菱形
  */
 (function () {
   'use strict';
@@ -486,8 +488,11 @@
       'cursor:grab;display:flex;align-items:center;justify-content:center;user-select:none;-webkit-user-select:none;' +
       'touch-action:none;transition:box-shadow .2s ease, transform .2s ease, opacity .2s ease;}' +
     '#aa-fab::after{content:"";position:absolute;inset:0;border-radius:50%;background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.18),rgba(var(--aa-c2-rgb),.18));pointer-events:none;}' +
-    '#aa-fab::before{content:"";position:absolute;left:50%;top:50%;width:15px;height:15px;margin:-7.5px 0 0 -7.5px;' +
-      'background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));border-radius:3px;transform:rotate(45deg);box-shadow:0 2px 6px rgba(var(--aa-c1-rgb),.5);z-index:1;pointer-events:none;}' +
+    /* 悬浮球图标：斜体粗体 AI（不再沿用原神美化的菱形） */
+    '#aa-fab::before{content:"AI";position:relative;z-index:1;font-family:Georgia,"Times New Roman",serif;' +
+      'font-style:italic;font-weight:800;font-size:23px;letter-spacing:-1.5px;line-height:1;' +
+      'background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));-webkit-background-clip:text;background-clip:text;' +
+      '-webkit-text-fill-color:transparent;filter:drop-shadow(0 1px 2px rgba(var(--aa-c1-rgb),.35));pointer-events:none;}' +
     '#aa-fab:hover{box-shadow:0 8px 28px rgba(20,24,48,.28), inset 0 1px 0 rgba(255,255,255,.8);}' +
     '#aa-fab:active{cursor:grabbing;transform:scale(.92);}' +
     '#aa-fab.hidden{opacity:0;transform:scale(.6);pointer-events:none;}' +
@@ -909,11 +914,28 @@
         return;
       }
 
-      var rounds = 0, MAX = 8;
+      runRound(conv, cfg, 0);
+    }
+
+    /* 清除会话的续接标记（AI 产出最终回答后调用） */
+    function clearResumeMarks(conv) {
+      var changed = false;
+      conv.messages.forEach(function (m) {
+        if (m.awaitingResume) { delete m.awaitingResume; changed = true; }
+      });
+      var mark = Store.get('resume', null);
+      if (mark && mark.convId === conv.id) Store.set('resume', null);
+      if (changed) persist();
+    }
+
+    /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
+    function runRound(conv, cfg, startRounds) {
+      var rounds = startRounds || 0, MAX = 8;
       function round() {
         if (rounds >= MAX) {
           setTyping(false);
           pushMessage(conv, { role: 'assistant', content: '（已达到工具调用次数上限）' });
+          clearResumeMarks(conv);
           return;
         }
         var payload = {
@@ -938,6 +960,20 @@
           placeholder.thinking = false; // 思考完成 → 显示「已思考」
           if (res.toolCalls && res.toolCalls.length) {
             rounds++;
+            // 导航类工具（跳转 / 模拟点击）可能导致换页：持久化标记以便新页面续接
+            var hasNavTool = res.toolCalls.some(function (tc) {
+              var n = tc.function && tc.function.name;
+              return n === 'navigate' || n === 'click_element';
+            });
+            if (hasNavTool) {
+              placeholder.awaitingResume = true;
+              Store.set('resume', {
+                convId: conv.id,
+                panelOpen: !panel.classList.contains('hidden'),
+                ts: Date.now()
+              });
+              persist();
+            }
             var chain = Promise.resolve();
             res.toolCalls.forEach(function (tc) {
               chain = chain.then(function () {
@@ -951,12 +987,22 @@
                 });
               });
             });
-            chain.then(function () { round(); }).catch(function (e) {
+            chain.then(function () {
+              if (hasNavTool) {
+                // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管
+                setTimeout(function () { round(); }, 1200);
+              } else {
+                round();
+              }
+            }).catch(function (e) {
               setTyping(false);
               placeholder.content += '\n\n工具执行出错：' + e.message;
+              clearResumeMarks(conv);
               persist(); renderMessages();
             });
           } else {
+            // 最终回答：清除续接标记
+            clearResumeMarks(conv);
             setTyping(false);
             persist(); renderMessages();
           }
@@ -964,10 +1010,44 @@
           setTyping(false);
           placeholder.thinking = false;
           placeholder.content = '请求失败：' + e.message;
+          clearResumeMarks(conv);
           persist(); renderMessages();
         });
       }
       round();
+    }
+
+    /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */
+    function tryResume() {
+      var mark = Store.get('resume', null);
+      if (!mark || !mark.convId || !mark.ts) return false;
+      // 过期标记（超过 10 分钟）直接丢弃，避免陈旧续接
+      if (Date.now() - mark.ts > 10 * 60 * 1000) { Store.set('resume', null); return false; }
+      var conv = null;
+      for (var i = 0; i < conversations.length; i++) {
+        if (conversations[i].id === mark.convId) { conv = conversations[i]; break; }
+      }
+      if (!conv) { Store.set('resume', null); return false; }
+      var hasPending = conv.messages.some(function (m) {
+        return m.role === 'assistant' && m.awaitingResume;
+      });
+      if (!hasPending) { Store.set('resume', null); return false; }
+
+      // 恢复面板展开状态（跳转前是展开的，就重新展开）
+      if (mark.panelOpen && panel.classList.contains('hidden')) openPanel();
+      // 标记已消费，立即清除；续接由本页接管
+      Store.set('resume', null);
+      conv.messages.forEach(function (m) { if (m.awaitingResume) delete m.awaitingResume; });
+      persist();
+
+      var cfg = getConfig();
+      if (!cfg.apiKey) { toastMsg('续接暂停：请先在设置中填写 API Key'); renderMessages(); return false; }
+      setTyping(true);
+      toastMsg('已恢复页面，AI 继续回答…');
+      renderMessages();
+      // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页
+      runRound(conv, cfg, 0);
+      return true;
     }
 
     function makeTitle(text) {
@@ -1130,13 +1210,17 @@
       send: function (t) { input.value = t; doSend(); },
       getState: function () { return { conversations: conversations, currentId: currentId, config: getConfig() }; },
       seedDemo: function () { seedDemo(); },
+      resume: tryResume,
       _typing: false
     };
+    // 页面加载后自动检测续接标记（AI 跳转 / 点击换页场景）
+    tryResume();
   }
 
   /* ============ 演示数据（仅预览） ============ */
   function seedDemo() {
     Store.set('pos', '');
+    Store.set('resume', null);
     saveConfig({
       preset: 'deepseek', baseURL: 'https://api.deepseek.com', apiKey: 'sk-demo••••••••••••',
       model: 'deepseek-reasoner', models: ['deepseek-reasoner', 'deepseek-chat', 'qwen-plus'],
@@ -1156,6 +1240,16 @@
           reasoning: '用户要找油猴脚本教程，我应该调用联网搜索工具。当前配置为 Exa 免费无密钥模式，先搜索「油猴脚本 教程」，再整理出最相关的结果。',
           tools: [ { name: 'web_search', content: JSON.stringify({ success: true, provider: 'Exa（免费无密钥）', results: 'Title: via浏览器怎么装油猴\nURL: https://www.bilibili.com/read/cv15087166/\nHighlights: 介绍 Via 安装油猴脚本的方法…' }, null, 2) } ],
           content: '正在搜索并整理结果…' }
+      ] },
+      { id: 'demo4', title: '跨页续接 · 跳转后继续', createdAt: Date.now() - 1800000, updatedAt: Date.now() - 1700000, messages: [
+        { role: 'user', content: '打开 Via 教程的下一页，然后总结新页面讲了什么' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。',
+          tools: [ { name: 'navigate', content: JSON.stringify({ success: true, url: 'https://example.com/guide?page=2', note: '即将跳转 · 已保存续接标记', resumed: true }, null, 2) } ],
+          content: '正在跳转到下一页…（已保存续接标记）' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '已在新页面自动恢复面板。用户开启了网页注入，我已拿到新页面正文，直接继续之前的总结任务。续接标记已清除。',
+          content: '已到达新页面并**自动继续**之前的回答：\n\n### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复\n\n跳转标记已清除，对话无缝衔接。' }
       ] },
       { id: 'demo3', title: '新对话', createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }
     ];
