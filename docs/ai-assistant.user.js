@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.4.1
+// @version      2.4.2
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -23,6 +23,7 @@
  * - Markdown + LaTeX 公式、工具调用折叠成一行、网页注入开关、多厂商预设、模型管理、Exa 免费无密钥搜索
  * - v2.2：AI 调用跳转/点击类工具换页后，持久化标记 + 恢复悬浮球状态 + 新页自动续接回答（网页注入开启则注入新页内容）
  * - v2.2：悬浮球图标改为斜体粗体「AI」，不再沿用原神美化的菱形
+ * - v2.4.2：上下文硬预算 / 压缩触发阈值开放自定义（设置→上下文管理，适配千问 262k 等大窗口模型）
  */
 (function () {
   'use strict';
@@ -59,9 +60,23 @@
     exaKey: '',
     useStream: true,
     autoCompact: true,
+    ctxBudget: 24000,
+    compactAt: 16000,
     cremator: false,
     theme: 'teyvat'
   };
+
+  /* 上下文参数：可自定义（大窗口模型如千问 262k 可调大），带值域约束 */
+  function ctxParams(cfg) {
+    var budget = Math.round(+cfg.ctxBudget) || 24000;
+    if (budget < 4000) budget = 4000;
+    if (budget > 999999) budget = 999999;
+    var compactAt = Math.round(+cfg.compactAt) || Math.round(budget * 0.66);
+    if (compactAt < 2000) compactAt = 2000;
+    var maxCompact = Math.round(budget * 0.8);
+    if (compactAt > maxCompact) compactAt = maxCompact; // 压缩阈值必须低于硬预算，留出生成空间
+    return { budget: budget, compactAt: compactAt };
+  }
 
   /* 主题配色：参考 hxtx-hi/Genshin-Wiki-Beautify 的配色方案 */
   var THEMES = {
@@ -621,6 +636,7 @@
     '.aa-field input:focus{border-color:var(--aa-c1-light);}.aa-sub{font-size:12px;font-weight:600;color:#374151;margin:14px 0 6px;border-top:1px solid rgba(255,255,255,.8);padding-top:10px;}' +
     '.aa-chips{display:flex;flex-wrap:wrap;gap:6px;}.aa-chip{font-size:12px;background:rgba(243,244,246,.9);border-radius:16px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;color:#374151;}.aa-chip .x{cursor:pointer;color:#9ca3af;}' +
     '.aa-btnline{display:flex;gap:8px;margin-top:8px;}.aa-btnline button{flex:1;padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.7);font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
+    '.aa-field.ctxnum{display:flex;gap:8px;}.aa-field.ctxnum label{flex:1;display:block;font-size:12px;color:#6b7280;margin-bottom:0;}.aa-field.ctxnum input{margin-top:4px;font-size:13px;padding:8px 10px;}.aa-subnote{font-size:11px;color:#9ca3af;line-height:1.5;margin:-2px 0 10px;}' +
     '.aa-set-btns{display:flex;gap:10px;margin-top:14px;}.aa-set-btns button{flex:1;padding:11px;border-radius:10px;border:0;font-size:14px;cursor:pointer;}.aa-save{background:var(--aa-c1);color:#fff;}.aa-cancel{background:rgba(243,244,246,.9);color:#374151;}' +
     '.aa-hint{font-size:11px;color:#9ca3af;line-height:1.6;margin-top:10px;}' +
     '#aa-toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:rgba(17,24,39,.9);color:#fff;font-size:13px;padding:8px 14px;border-radius:20px;opacity:0;transform:translateX(-50%) translateY(8px);transition:opacity .24s ease,transform .3s cubic-bezier(.34,1.3,.5,1);pointer-events:none;z-index:20;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;}' +
@@ -720,6 +736,8 @@
             '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
             '<div class="aa-sub">上下文管理</div>' +
             '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
+            '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
+            '<div class="aa-subnote">适配大窗口模型：千问 262k 可设「硬预算 200000 / 压缩阈值 150000」。压缩阈值自动限制在硬预算的 80% 以内。</div>' +
             '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
             '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
             '<div class="aa-set-btns"><button class="aa-cancel" id="s-cancel">取消</button><button class="aa-save" id="s-save">保存</button></div>' +
@@ -1016,8 +1034,9 @@
         else if (m.role === 'tool') out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' });
       });
 
-      // —— 上下文预算管理：多次跳转后历史工具结果会快速膨胀，超预算时从最旧的开始截断 ——
-      var BUDGET = 24000, KEEP_TAIL = 6, total = 0;
+      // —— 上下文预算管理：多次跳转后历史工具结果会快速膨胀，超预算时从最旧的开始截断（预算可在设置中自定义） ——
+      var KEEP_TAIL = 6, total = 0;
+      var BUDGET = ctxParams(cfg).budget;
       var costs = out.map(function (m) { var c = estimateTk(JSON.stringify(m)); total += c; return c; });
       if (total > BUDGET) {
         for (var i = 1; i < out.length - KEEP_TAIL && total > BUDGET; i++) {
@@ -1037,7 +1056,6 @@
     }
 
     /* ============ 上下文管理：压缩（默认开）+ 记忆焚化工 CREMATOR（默认关） ============ */
-    var COMPACT_AT = 16000;   // 触发阈值（tk），低于硬预算 24000，留出生成空间
     var PROTECT_TAIL = 6;     // 最近 N 条消息永远不动
 
     /* 内部用的非流式请求（压缩摘要 / 焚化判定），不影响主对话的流式设置 */
@@ -1080,7 +1098,7 @@
       if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
       var olds = conv.messages.slice(0, cut);
       var oldTk = olds.reduce(function (s, m) { return s + estimateTk(JSON.stringify(m)); }, 0);
-      if (oldTk < COMPACT_AT * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
+      if (oldTk < ctxParams(cfg).compactAt * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
 
       var lines = olds.map(function (m) {
         if (m.role === 'user') return '[用户] ' + (m.content || '');
@@ -1187,7 +1205,7 @@
     /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话 */
     function prepareContext(conv, cfg) {
       var est = estimateConvTk(conv, cfg);
-      if (est <= COMPACT_AT) return Promise.resolve();
+      if (est <= ctxParams(cfg).compactAt) return Promise.resolve();
       var chain = Promise.resolve();
       if (cfg.cremator) chain = chain.then(function () { return cremate(conv, cfg); });
       if (cfg.autoCompact !== false) chain = chain.then(function () { return compactContext(conv, cfg); });
@@ -1409,6 +1427,8 @@
       $('#s-inject').className = 'aa-toggle' + (pendingCfg.injectPage ? ' on' : '');
       $('#s-stream').className = 'aa-toggle' + (pendingCfg.useStream ? ' on' : '');
       $('#s-compact').className = 'aa-toggle' + (pendingCfg.autoCompact !== false ? ' on' : '');
+      $('#s-budget').value = ctxParams(pendingCfg).budget;
+      $('#s-compactat').value = ctxParams(pendingCfg).compactAt;
       $('#s-cremator').className = 'aa-toggle' + (pendingCfg.cremator ? ' on' : '');
       setmask.classList.add('open');
     }
@@ -1427,6 +1447,8 @@
         exaKey: $('#s-exa').value.trim(),
         useStream: $('#s-stream').classList.contains('on'),
         autoCompact: $('#s-compact').classList.contains('on'),
+        ctxBudget: Math.round(+$('#s-budget').value) || 24000,
+        compactAt: Math.round(+$('#s-compactat').value) || 16000,
         cremator: $('#s-cremator').classList.contains('on'),
         theme: pendingCfg.theme || 'teyvat'
       };
