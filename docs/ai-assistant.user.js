@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.4.2
+// @version      2.4.3
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -24,6 +24,7 @@
  * - v2.2：AI 调用跳转/点击类工具换页后，持久化标记 + 恢复悬浮球状态 + 新页自动续接回答（网页注入开启则注入新页内容）
  * - v2.2：悬浮球图标改为斜体粗体「AI」，不再沿用原神美化的菱形
  * - v2.4.2：上下文硬预算 / 压缩触发阈值开放自定义（设置→上下文管理，适配千问 262k 等大窗口模型）
+ * - v2.4.3：内置 URL 转换器（AI 跳转含中文网址自动编码，不再手写错）；停止输出按钮（生成中发送键变停止键）；修复模拟点击从未真正触发点击事件的 bug
  */
 (function () {
   'use strict';
@@ -165,18 +166,24 @@
   function persist() { saveConversations(conversations); Store.set('currentId', currentId); }
 
   /* ============ 网络请求 ============ */
+  /* 全局生成状态：停止输出用（aborted 标志 + 当前请求的 AbortController） */
+  var GEN = { aborted: false, ctrl: null };
+
   function httpRequest(opts) {
     return new Promise(function (resolve, reject) {
       if (typeof GM_xmlhttpRequest !== 'undefined') {
-        GM_xmlhttpRequest({
+        var req = GM_xmlhttpRequest({
           method: opts.method || 'GET', url: opts.url,
           headers: opts.headers || {}, data: opts.data, timeout: opts.timeout || 90000,
           onload: function (r) { resolve({ status: r.status, text: r.responseText, headers: r.responseHeaders || '' }); },
           onerror: function () { reject(new Error('网络错误')); },
           ontimeout: function () { reject(new Error('请求超时')); }
         });
+        if (opts.signal && opts.signal.addEventListener) {
+          opts.signal.addEventListener('abort', function () { try { req.abort(); } catch (e) {} });
+        }
       } else {
-        fetch(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.data })
+        fetch(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.data, signal: opts.signal })
           .then(function (r) { return r.text().then(function (t) { resolve({ status: r.status, text: t, headers: '' }); }); })
           .catch(function (e) { reject(e); });
       }
@@ -187,14 +194,16 @@
     return base.replace(/\/chat\/completions$/, '');
   }
 
-  /* ============ 流式聊天（SSE，含思考过程） ============ */
+  /* ============ 流式聊天（SSE，含思考过程，可中途停止） ============ */
   function streamChat(payload, cfg, onDelta, onReasoning) {
     var url = normalizeBase(cfg.baseURL) + '/chat/completions';
     var headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey };
     if (cfg.preset === 'openrouter') headers['HTTP-Referer'] = location.origin;
+    if (typeof AbortController === 'function') GEN.ctrl = new AbortController();
+    var signal = GEN.ctrl ? GEN.ctrl.signal : undefined;
 
     function fallback() {
-      return httpRequest({ method: 'POST', url: url, headers: headers, data: JSON.stringify(payload) })
+      return httpRequest({ method: 'POST', url: url, headers: headers, data: JSON.stringify(payload), signal: signal })
         .then(function (r) {
           var j;
           try { j = JSON.parse(r.text); } catch (e) { throw new Error('接口返回非 JSON：' + r.text.slice(0, 160)); }
@@ -213,7 +222,7 @@
 
     return new Promise(function (resolve, reject) {
       var settled = false;
-      fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload) })
+      fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload), signal: signal })
         .then(function (resp) {
           if (!resp.ok) return resp.text().then(function (t) { throw new Error('HTTP ' + resp.status + '：' + t.slice(0, 200)); });
           if (!resp.body || !resp.body.getReader) throw new Error('流式不可用');
@@ -261,12 +270,22 @@
               var lines = buf.split('\n');
               buf = lines.pop();
               lines.forEach(handleLine);
+              if (GEN.aborted) { // 用户停止：立即结束流，保留已生成内容
+                try { reader.cancel(); } catch (e) {}
+                settled = true;
+                resolve({ content: content, toolCalls: [], reasoning: reasoningText, aborted: true });
+                return;
+              }
               return pump();
             });
           }
           return pump();
         })
         .catch(function (e) {
+          if (GEN.aborted || (e && e.name === 'AbortError')) {
+            if (!settled) { settled = true; resolve({ content: '', toolCalls: [], reasoning: '', aborted: true }); }
+            return;
+          }
           if (!settled) { settled = true; fallback().then(resolve, reject); }
         });
     });
@@ -276,6 +295,7 @@
     return new Promise(function (resolve) {
       var i = 0;
       function step() {
+        if (GEN.aborted) { resolve(); return; }
         i = Math.min(full.length, i + Math.max(2, Math.ceil(full.length / 120)));
         onDelta(full.slice(0, i));
         if (i < full.length) setTimeout(step, 16);
@@ -389,8 +409,8 @@
     } },
     { type: 'function', function: {
       name: 'navigate',
-      description: '让当前标签页跳转到指定网址。',
-      parameters: { type: 'object', properties: { url: { type: 'string', description: '以 http:// 或 https:// 开头的网址' } }, required: ['url'] }
+      description: '让当前标签页跳转到指定网址。网址可直接包含中文或未编码字符（系统内置转换器会自动百分号编码），不要自己手动 encodeURI 以免编码错误。',
+      parameters: { type: 'object', properties: { url: { type: 'string', description: '以 http:// 或 https:// 开头的网址，可直接写中文' } }, required: ['url'] }
     } },
     { type: 'function', function: {
       name: 'web_search',
@@ -424,6 +444,24 @@
     } catch (e) { return undefined; }
   }
 
+  /* 内置 URL 转换器：AI 手写含中文/空格/全角符号的网址容易编码错误，自动百分号编码修复。
+     已编码段（%XX）原样保留，不重复编码；结构字符 :/?#&= 等不受影响。 */
+  function fixUrl(raw) {
+    var u = String(raw || '').trim().replace(/^["'<\s]+|["'>\s]+$/g, '');
+    if (!u) return '';
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u.replace(/^\/+/, '');
+    var out = u.replace(/%[0-9A-Fa-f]{2}|[\u0080-\uFFFF\s"'<>\[\]{}|\\^`]/g, function (s) {
+      if (s.length === 3) return s; // 已编码序列原样保留
+      try { return encodeURIComponent(s); } catch (e) { return s; }
+    });
+    try { new URL(out); return out; } catch (e) { return u; } // 转换后非法则退回原串
+  }
+
+  /* 点击目标是否可见（隐藏元素点击无反应，直接跳过） */
+  function visibleNode(n) {
+    try { var r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; } catch (e) { return false; }
+  }
+
   function executeTool(name, args) {
     args = args || {};
     try {
@@ -437,26 +475,54 @@
       if (name === 'click_element') {
         var el = null;
         if (args.selector) { try { el = document.querySelector(args.selector); } catch (e) {} }
+        if (el && !visibleNode(el)) el = null;
         if (!el && args.text) {
           var nodes = document.querySelectorAll('a,button,input,[role="button"],[onclick],li,span,div');
           var m = [];
           for (var i = 0; i < nodes.length; i++) {
             var label = (nodes[i].innerText || nodes[i].value || '').trim();
-            if (label && label.indexOf(args.text) !== -1) m.push(nodes[i]);
+            if (label && label.indexOf(args.text) !== -1 && visibleNode(nodes[i])) m.push(nodes[i]);
           }
           el = m[args.index || 0] || null;
         }
         if (!el) return Promise.resolve(JSON.stringify({ success: false, error: '未找到匹配元素' }));
         try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+        // 短暂高亮，方便确认点到的是哪个元素
+        try {
+          var oldOutline = el.style.outline;
+          el.style.outline = '2px solid #6366f1'; el.style.outlineOffset = '2px';
+          setTimeout(function () { try { el.style.outline = oldOutline; } catch (e) {} }, 1000);
+        } catch (e) {}
+        // 真正触发点击：合成完整指针/鼠标事件序列（v2.4.2 及之前只定位未点击，导致"点了没反应"）
+        try {
+          var cr = el.getBoundingClientRect();
+          var clickOpt = { bubbles: true, cancelable: true, view: W, clientX: cr.left + cr.width / 2, clientY: cr.top + cr.height / 2 };
+          var evNames = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+          for (var ei = 0; ei < evNames.length; ei++) {
+            var evName = evNames[ei];
+            if (evName.indexOf('pointer') === 0 && typeof W.PointerEvent !== 'function') continue;
+            var EvCtor = (evName.indexOf('pointer') === 0) ? W.PointerEvent : W.MouseEvent;
+            el.dispatchEvent(new EvCtor(evName, clickOpt));
+          }
+        } catch (e) {}
+        // a 链接兜底：合成事件未触发导航时手动跳转（含中文自动编码）
+        var aHref = '';
+        try { if (el.tagName === 'A' && el.getAttribute('href') && el.getAttribute('href') !== '#') aHref = el.href || el.getAttribute('href'); } catch (e) {}
+        if (aHref) setTimeout(function () { try { if (location.href === aHref) location.href = fixUrl(aHref); } catch (e) {} }, 500);
         var clickSnap = pageSnapshot(6000);
-        var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120) };
+        var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120), clicked: true, note: '已触发点击事件序列（pointer/mouse/click）' };
+        if (aHref) clickRes.link = aHref;
         if (clickSnap) { clickRes.pageSnapshot = clickSnap; clickRes.note = '点击可能导致换页，已附当前页内容快照'; }
         return Promise.resolve(JSON.stringify(clickRes));
       }
       if (name === 'navigate') {
-        if (!args.url || !/^https?:\/\//i.test(args.url)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
-        setTimeout(function () { location.href = args.url; }, 300);
-        var navRes = { success: true, url: args.url, note: '即将跳转' };
+        // AI 手写中文网址常编码出错：内置转换器自动百分号编码
+        var rawUrl = String(args.url || '');
+        var navUrl = fixUrl(rawUrl);
+        if (!/^https?:\/\//i.test(navUrl)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
+        setTimeout(function () { location.href = navUrl; }, 300);
+        var navRes = { success: true, url: navUrl, note: '即将跳转' };
+        if (navUrl !== rawUrl) { navRes.urlFixed = true; navRes.originalUrl = rawUrl; navRes.note = '网址含中文/空格，已自动编码后跳转'; }
         var navSnap = pageSnapshot(6000);
         if (navSnap) navRes.pageSnapshot = navSnap;
         return Promise.resolve(JSON.stringify(navRes));
@@ -679,6 +745,7 @@
   var ICON_GEAR = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.4.5.7.94.72H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>';
   var ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   var ICON_SEND = '<svg viewBox="0 0 24 24"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></svg>';
+  var ICON_STOP = '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
   var ICON_BOT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>';
   var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
 
@@ -996,8 +1063,18 @@
     function setTyping(on) {
       if (!W.AIAssistant) return;
       W.AIAssistant._typing = !!on;
-      sendBtn.disabled = !!on;
+      // 生成中发送按钮变为「停止」按钮（点击中断输出，防止 AI 反复错误调用工具浪费 token）
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = on ? ICON_STOP : ICON_SEND;
+      sendBtn.title = on ? '停止输出' : '发送';
       renderMessages();
+    }
+
+    /* 停止输出：中断当前流式请求并终止后续工具轮次，保留已生成内容 */
+    function stopGenerate() {
+      GEN.aborted = true;
+      try { if (GEN.ctrl) GEN.ctrl.abort(); } catch (e) {}
+      toastMsg('已停止输出');
     }
 
     /* 粗估 token 数：中英混合按 字符数/1.8 估算 */
@@ -1220,6 +1297,7 @@
     }
 
     function doSend() {
+      if (W.AIAssistant._typing) return; // 生成中 Enter/点发送不重复提交（停止请点停止按钮）
       var text = input.value.trim();
       if (!text || (W.AIAssistant && W.AIAssistant._typing)) return;
       input.value = '';
@@ -1255,9 +1333,18 @@
     /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
     function runRound(conv, cfg, startRounds) {
       var rounds = startRounds || 0, MAX = 30;
+      // 新任务开始：重置停止标志（上一轮的停止不应影响本次提问）
+      GEN.aborted = false; GEN.ctrl = null;
       // 本次提问的轮次组 ID：同一提问下的所有中间轮与最终回答合并渲染为一个回答框
       var turnId = 'turn-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
       function round() {
+        // 用户已停止：终止工具循环，保留已生成内容
+        if (GEN.aborted) {
+          setTyping(false);
+          clearResumeMarks(conv);
+          persist(); renderMessages();
+          return;
+        }
         if (rounds >= MAX) {
           setTyping(false);
           pushMessage(conv, { role: 'assistant', content: '（已达到工具调用次数上限）' });
@@ -1292,6 +1379,14 @@
           placeholder.content = res.content || placeholder.content;
           placeholder.reasoning = res.reasoning || placeholder.reasoning;
           placeholder.thinking = false; // 思考完成 → 显示「已思考」
+          if (res.aborted) {
+            // 用户停止：记录已生成内容并收尾，不再进入工具轮次
+            if (placeholder.content) placeholder.content += '\n\n_（已手动停止）_';
+            setTyping(false);
+            clearResumeMarks(conv);
+            persist(); renderMessages();
+            return;
+          }
           if (res.toolCalls && res.toolCalls.length) {
             rounds++;
             // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id
@@ -1314,6 +1409,7 @@
             var chain = Promise.resolve();
             res.toolCalls.forEach(function (tc) {
               chain = chain.then(function () {
+                if (GEN.aborted) return; // 停止后不再执行剩余工具
                 var args = {};
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
@@ -1514,7 +1610,10 @@
     $('#s-cancel').addEventListener('click', closeSettings);
     $('#s-save').addEventListener('click', saveSettings);
     $('#s-x').addEventListener('click', saveSettings); // 右上角叉：保存并关闭
-    sendBtn.addEventListener('click', doSend);
+    sendBtn.addEventListener('click', function () {
+      // 生成中点发送按钮 = 停止输出；空闲时 = 发送
+      if (W.AIAssistant._typing) stopGenerate(); else doSend();
+    });
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
     thinkBtn.addEventListener('click', function () { var cfg = getConfig(); cfg.thinking = !cfg.thinking; saveConfig(cfg); refreshControls(); });
     depthSel.addEventListener('change', function () { var cfg = getConfig(); cfg.thinkDepth = this.value; saveConfig(cfg); });
