@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.2.0
-// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / AI 工具跨页续接
+// @version      2.4.0
+// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
@@ -58,6 +58,8 @@
     searchProvider: 'exa-free',
     exaKey: '',
     useStream: true,
+    autoCompact: true,
+    cremator: false,
     theme: 'teyvat'
   };
 
@@ -385,7 +387,16 @@
     } }
   ];
 
-  var TOOL_LABEL = { read_page: '网页读取', click_element: '模拟点击', navigate: '网页跳转', web_search: '联网搜索' };
+  var TOOL_LABEL = { read_page: '网页读取', click_element: '模拟点击', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
+
+  /* 记忆焚化工 CREMATOR 的召回工具：AI 凭墓碑中的召回 ID 取回原文（仅焚化开启时注入） */
+  var NECRO_TOOL = { type: 'function', function: {
+    name: 'necromancy',
+    description: '凭召回 ID 取回被焚化记忆的完整原文。当历史中某条记忆显示为「已焚化」墓碑且其内容对当前任务重新变得重要时调用。',
+    parameters: { type: 'object', properties: {
+      recallId: { type: 'string', description: '墓碑中标注的召回 ID，如 mem-a3f2c1' }
+    }, required: ['recallId'] }
+  } };
 
   /* 当前页面内容快照：跳转/点击换页前固化到工具结果，否则旧页内容换页即失（网页注入只存在于当次请求） */
   function pageSnapshot(maxChars) {
@@ -436,6 +447,18 @@
         return Promise.resolve(JSON.stringify(navRes));
       }
       if (name === 'web_search') return webSearch(args.query, args.numResults);
+      if (name === 'necromancy') {
+        // 记忆焚化工的召回：凭召回 ID 从当前会话的焚化账本取回原文
+        var convN = currentConv();
+        var ledger = (convN && convN.crematorium) || [];
+        var rid = String(args.recallId || '');
+        for (var li = 0; li < ledger.length; li++) {
+          if (ledger[li].recallId === rid) {
+            return Promise.resolve(JSON.stringify({ success: true, recallId: rid, tool: ledger[li].name, content: ledger[li].content }));
+          }
+        }
+        return Promise.resolve(JSON.stringify({ success: false, error: '未找到召回 ID ' + rid + ' 对应的记忆（可能已被彻底清除或属于其他会话）' }));
+      }
       return Promise.resolve(JSON.stringify({ success: false, error: '未知工具：' + name }));
     } catch (e) { return Promise.resolve(JSON.stringify({ success: false, error: String(e && e.message || e) })); }
   }
@@ -549,6 +572,10 @@
     '.aa-tooldetail{display:none;padding:0 10px 8px;}.aa-toolbar.open .aa-tooldetail{display:block;}' +
     '.aa-tooldetail .aa-titem{margin-top:6px;font-size:11px;color:var(--aa-c2-dark);}.aa-tooldetail .aa-titem b{color:var(--aa-c2-dark);}' +
     '.aa-tooldetail pre{margin:3px 0 0;white-space:pre-wrap;word-break:break-all;background:rgba(255,255,255,.75);padding:6px;border-radius:6px;max-height:160px;overflow:auto;font-size:11px;}' +
+    '.aa-tomb{color:#9aa0a6;font-style:italic;}.aa-tomb .aa-ti{color:#e0703a;font-style:normal;font-weight:600;}' +
+    '.aa-sumcard{background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.08),rgba(var(--aa-c2-rgb),.08));border:1px dashed rgba(var(--aa-c1-rgb),.4);border-radius:10px;padding:8px 10px;font-size:12px;}' +
+    '.aa-sumcard .aa-sumhead{font-weight:600;color:var(--aa-c2-dark);font-size:12px;margin-bottom:4px;}' +
+    '.aa-sumcard .aa-sumtext{color:var(--aa-muted,#6b7280);font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto;overscroll-behavior:contain;}' +
     '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
     '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
     '#aa-inputbar{border-top:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.5);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px;}' +
@@ -673,6 +700,9 @@
             '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
             '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>每次提问注入当前网页内容（默认关闭）</div>' +
             '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
+            '<div class="aa-sub">上下文管理</div>' +
+            '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
+            '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
             '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
             '<div class="aa-set-btns"><button class="aa-cancel" id="s-cancel">取消</button><button class="aa-save" id="s-save">保存</button></div>' +
             '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 模拟点击 / 网页跳转 / 联网搜索（Exa 免费）。回答支持 Markdown 与 LaTeX 公式。</div>' +
@@ -840,7 +870,10 @@
         html = '<div class="aa-msg assistant"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>';
       }
       conv.messages.forEach(function (m) {
-        if (m.role === 'user') {
+        if (m.role === 'summary') {
+          html += '<div class="aa-msg assistant"><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (m.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(m.text || '') + '</div></div></div></div>';
+        }
+        else if (m.role === 'user') {
           html += '<div class="aa-msg user"><div class="aa-bubble">' + esc(m.content) + '</div></div>';
         } else if (m.role === 'assistant') {
           var tools = m.tools || [];
@@ -848,10 +881,19 @@
           if (tools.length) {
             var rows = tools.map(function (t) {
               var body = t.content || '';
+              var tomb = null;
+              try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
+              if (tomb) {
+                return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
+                  esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
+              }
               try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
               return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre></div>';
             }).join('');
-            toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) { return esc(TOOL_LABEL[t.name] || t.name); }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
+            toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
+              var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
+              return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
+            }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
           }
           // 思考行：思考中 / 已思考，均可点击展开
           var thinkHtml = '';
@@ -911,10 +953,15 @@
                  '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
                  '重要：你拥有完整的对话历史。换页续接时直接基于历史继续任务，不要重复梳理或重新获取已获取过的内容。' +
                  '当你跳转到新页面时，跳转前页面的内容快照会附在跳转工具的返回结果（pageSnapshot）里并永久保留；需要跨页面总结时，回顾历史中所有已访问页面的内容，不要遗漏任何一页。' +
+                 (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
                  '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title + pageInfo
       }];
       conv.messages.forEach(function (m) {
-        if (m.role === 'user') out.push({ role: 'user', content: m.content || '' });
+        if (m.role === 'summary') {
+          // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
+          out.push({ role: 'system', content: '【此前对话的压缩摘要（原始消息已压缩）】\n' + (m.text || '') });
+        }
+        else if (m.role === 'user') out.push({ role: 'user', content: m.content || '' });
         else if (m.role === 'assistant') {
           // 多轮工具调用（含多次跳转换页续接）必须回传 tool_calls，否则 API 报 tool_call_id 匹配错误
           var am = { role: 'assistant', content: m.content || '' };
@@ -942,6 +989,164 @@
         }
       }
       return { messages: out, tokens: total };
+    }
+
+    /* ============ 上下文管理：压缩（默认开）+ 记忆焚化工 CREMATOR（默认关） ============ */
+    var COMPACT_AT = 16000;   // 触发阈值（tk），低于硬预算 24000，留出生成空间
+    var PROTECT_TAIL = 6;     // 最近 N 条消息永远不动
+
+    /* 内部用的非流式请求（压缩摘要 / 焚化判定），不影响主对话的流式设置 */
+    function simpleChat(messages, cfg) {
+      var payload = { model: cfg.model, messages: messages, stream: false };
+      return httpRequest({
+        method: 'POST',
+        url: normalizeBase(cfg.baseURL) + '/chat/completions',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey },
+        data: JSON.stringify(payload), timeout: 120000
+      }).then(function (r) {
+        var j;
+        try { j = JSON.parse(r.text); } catch (e) { throw new Error('接口返回非 JSON'); }
+        if (j.error) throw new Error(j.error.message || '接口错误');
+        var msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+        return msg.content || '';
+      });
+    }
+
+    function estimateConvTk(conv, cfg) {
+      var total = 500;
+      if (cfg.injectPage) total += estimateTk((document.body ? document.body.innerText : '').slice(0, 4000));
+      conv.messages.forEach(function (m) { total += estimateTk(JSON.stringify(m)); });
+      return total;
+    }
+
+    function msgBrief(m) {
+      var c = (m.content || '').replace(/\s+/g, ' ').trim();
+      return c.length > 120 ? c.slice(0, 60) + ' … ' + c.slice(-40) : c;
+    }
+
+    /* —— 上下文压缩：把较早的消息用 AI 摘要成一条 summary 消息（保留最近 PROTECT_TAIL 条完整） —— */
+    function compactContext(conv, cfg) {
+      var u = -1;
+      for (var i = conv.messages.length - 1; i >= 0; i--) {
+        if (conv.messages[i].role === 'user') { u = i; break; }
+      }
+      // 边界：从最后一条 user 消息开始的内容原样保留（避免切断 assistant/tool_calls 配对）
+      var cut = u > PROTECT_TAIL ? u : PROTECT_TAIL;
+      if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
+      var olds = conv.messages.slice(0, cut);
+      var oldTk = olds.reduce(function (s, m) { return s + estimateTk(JSON.stringify(m)); }, 0);
+      if (oldTk < COMPACT_AT * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
+
+      var lines = olds.map(function (m) {
+        if (m.role === 'user') return '[用户] ' + (m.content || '');
+        if (m.role === 'summary') return '[早期摘要] ' + (m.text || '');
+        if (m.role === 'assistant') {
+          var t = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return TOOL_LABEL[x.name] || x.name; }).join('、') + '）' : '';
+          return '[助手' + t + '] ' + msgBrief(m);
+        }
+        if (m.role === 'tool') {
+          var tool = TOOL_LABEL[m.name] || m.name || '工具';
+          return '[工具结果·' + tool + '] ' + msgBrief(m);
+        }
+        return '';
+      }).filter(Boolean).join('\n');
+
+      toastMsg('上下文较长，正在压缩旧消息…');
+      return simpleChat([
+        { role: 'system', content: '你是对话上下文压缩器。把下面的对话历史压缩成一份高密度中文摘要，供 AI 继续此任务时使用。必须保留：用户的目标与所有要求、已完成的关键步骤与结论、工具结果中的重要信息（网页要点、搜索结果、跳转过的页面及各页关键内容）、待办事项。直接输出摘要正文，不要任何开场白。' },
+        { role: 'user', content: '对话历史：\n' + lines }
+      ], cfg).then(function (sum) {
+        if (!sum || !sum.trim()) throw new Error('空摘要');
+        conv.messages = [{ role: 'summary', text: sum.trim(), ts: Date.now(), count: olds.length }].concat(conv.messages.slice(cut));
+        persist(); renderMessages();
+        toastMsg('已压缩 ' + olds.length + ' 条旧消息');
+        return true;
+      });
+    }
+
+    /* —— 记忆焚化工 CREMATOR：确定性焚化 + T1 模型判定轮次，被焚化结果替换为墓碑（可凭召回ID还原） —— */
+    function makeRecallId() { return 'mem-' + Math.random().toString(36).slice(2, 8); }
+
+    function tombstoneOf(m) {
+      try { var j = JSON.parse(m.content); return j && j.tombstone ? j : null; } catch (e) { return null; }
+    }
+
+    function burnMessage(conv, m, reason) {
+      var recallId = makeRecallId();
+      if (!conv.crematorium) conv.crematorium = [];
+      conv.crematorium.push({ recallId: recallId, name: m.name, content: m.content, ts: Date.now() });
+      m.content = JSON.stringify({ tombstone: true, recallId: recallId, tool: m.name, reason: reason, chars: (m.content || '').length });
+      m.tombstone = true;
+      // 同步更新所属 assistant 消息的 tools 显示副本，保持界面一致
+      conv.messages.forEach(function (am) {
+        if (am.role !== 'assistant' || !am.tools) return;
+        am.tools.forEach(function (t) {
+          if (t.toolCallId === m.tool_call_id) t.content = m.content;
+        });
+      });
+      return recallId;
+    }
+
+    function cremate(conv, cfg) {
+      // 候选：较早的、尚未焚化的真实工具结果（最近 PROTECT_TAIL 条受保护）
+      var candidates = conv.messages.slice(0, Math.max(0, conv.messages.length - PROTECT_TAIL))
+        .filter(function (m) { return m.role === 'tool' && m.name && !m.tombstone; });
+      if (!candidates.length) return Promise.resolve(false);
+
+      /* 第一层：确定性焚化——字节级重复的结果、明确失败的结果，无需询问模型 */
+      var seen = {}, autoBurn = 0;
+      candidates.forEach(function (m) {
+        if (m.tombstone) return;
+        var ok = null;
+        try { ok = JSON.parse(m.content); } catch (e) {}
+        if (ok && ok.success === false) { burnMessage(conv, m, '失败结果（负面事实已留档）'); autoBurn++; m.tombstone = true; return; }
+        if (ok && ok.tombstone) return;
+        var key = m.name + '|' + (m.content || '');
+        if (seen[key]) { burnMessage(conv, m, '与此前结果完全重复'); autoBurn++; m.tombstone = true; }
+        else seen[key] = true;
+      });
+
+      /* 第二层 T1：候选表交给模型判定哪些可以安全遗忘 */
+      var rest = candidates.filter(function (m) { return !m.tombstone; });
+      if (!rest.length) {
+        persist(); renderMessages();
+        if (autoBurn) toastMsg('焚化完成：' + autoBurn + ' 条死记忆');
+        return Promise.resolve(autoBurn > 0);
+      }
+      var table = rest.map(function (m, i) {
+        return (i + 1) + '. [' + (TOOL_LABEL[m.name] || m.name) + '] ' + estimateTk(m.content) + 'tk · 开头: ' + (m.content || '').slice(0, 80).replace(/\s+/g, ' ') + ' · 结尾: ' + (m.content || '').slice(-60).replace(/\s+/g, ' ');
+      }).join('\n');
+      toastMsg('记忆焚化工判定中…');
+      return simpleChat([
+        { role: 'system', content: '你是记忆焚化工。下面是当前对话历史中较早的工具结果清单（每行一条，带序号）。请判断哪些行对完成用户当前任务已经无用（例如：已被更新的读取取代、与任务无关、内容已在后续步骤中消化）。只输出一个 JSON 数组，元素为可焚化行的序号，如 [1,3]，没有可焚化的输出 []。不要输出其他内容。' },
+        { role: 'user', content: '工具结果清单：\n' + table + '\n\n当前用户任务：' + conv.messages.filter(function (m) { return m.role === 'user'; }).slice(-2).map(function (m) { return (m.content || '').slice(0, 200); }).join(' / ') }
+      ], cfg).then(function (ans) {
+        var ids = [];
+        try {
+          var m3 = String(ans).match(/\[[\s\S]*?\]/);
+          ids = m3 ? JSON.parse(m3[0]) : [];
+        } catch (e) {}
+        var burned = autoBurn;
+        ids.forEach(function (n) {
+          var idx = Number(n) - 1;
+          if (idx >= 0 && idx < rest.length && !rest[idx].tombstone) {
+            burnMessage(conv, rest[idx], '模型判定：对当前任务已无用'); burned++;
+          }
+        });
+        persist(); renderMessages();
+        if (burned) toastMsg('焚化完成：' + burned + ' 条记忆（可凭召回ID还原）');
+        return burned > 0;
+      });
+    }
+
+    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话 */
+    function prepareContext(conv, cfg) {
+      var est = estimateConvTk(conv, cfg);
+      if (est <= COMPACT_AT) return Promise.resolve();
+      var chain = Promise.resolve();
+      if (cfg.cremator) chain = chain.then(function () { return cremate(conv, cfg); });
+      if (cfg.autoCompact !== false) chain = chain.then(function () { return compactContext(conv, cfg); });
+      return chain.catch(function () { /* 管理失败不影响正常对话 */ });
     }
 
     function pushMessage(conv, m) {
@@ -994,11 +1199,17 @@
           clearResumeMarks(conv);
           return;
         }
+        // 发送前上下文管理：记忆焚化（若开启）→ 上下文压缩（若开启）
+        prepareContext(conv, cfg).then(function () {
+          roundInner();
+        });
+      }
+      function roundInner() {
         var built = buildMessages(conv, cfg);
         var payload = {
           model: cfg.model,
           messages: built.messages,
-          tools: TOOLS,
+          tools: cfg.cremator ? TOOLS.concat([NECRO_TOOL]) : TOOLS,
           tool_choice: 'auto',
           stream: !!cfg.useStream
         };
@@ -1043,7 +1254,7 @@
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
                 return executeTool(tc.function.name, args).then(function (result) {
                   conv.messages.push({ role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result });
-                  placeholder.tools.push({ name: tc.function.name, content: result });
+                  placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
                   persist(); renderMessages();
                 });
               });
@@ -1150,6 +1361,8 @@
       renderModelChips(pendingCfg.models || []);
       $('#s-inject').className = 'aa-toggle' + (pendingCfg.injectPage ? ' on' : '');
       $('#s-stream').className = 'aa-toggle' + (pendingCfg.useStream ? ' on' : '');
+      $('#s-compact').className = 'aa-toggle' + (pendingCfg.autoCompact !== false ? ' on' : '');
+      $('#s-cremator').className = 'aa-toggle' + (pendingCfg.cremator ? ' on' : '');
       setmask.classList.add('open');
     }
     function closeSettings() { setmask.classList.remove('open'); }
@@ -1166,6 +1379,8 @@
         searchProvider: $('#s-search').value,
         exaKey: $('#s-exa').value.trim(),
         useStream: $('#s-stream').classList.contains('on'),
+        autoCompact: $('#s-compact').classList.contains('on'),
+        cremator: $('#s-cremator').classList.contains('on'),
         theme: pendingCfg.theme || 'teyvat'
       };
       if (!cfg.models.length) cfg.models = [cfg.model];
@@ -1218,6 +1433,8 @@
     });
     $('#s-inject').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-stream').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-compact').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-cremator').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-resetpos').addEventListener('click', function () { resetPos(); toastMsg('悬浮球位置已重置'); });
 
     /* ============ 其余事件 ============ */
@@ -1286,7 +1503,7 @@
     saveConfig({
       preset: 'deepseek', baseURL: 'https://api.deepseek.com', apiKey: 'sk-demo••••••••••••',
       model: 'deepseek-reasoner', models: ['deepseek-reasoner', 'deepseek-chat', 'qwen-plus'],
-      thinking: true, thinkDepth: 'high', injectPage: false, searchProvider: 'exa-free', exaKey: '', useStream: true, theme: 'teyvat'
+      thinking: true, thinkDepth: 'high', injectPage: false, searchProvider: 'exa-free', exaKey: '', useStream: true, theme: 'teyvat', autoCompact: true, cremator: false
     });
     conversations = [
       { id: 'demo1', title: '网页总结 + 公式', createdAt: Date.now() - 3600000, updatedAt: Date.now() - 3500000, messages: [
@@ -1309,6 +1526,21 @@
           reasoning: '用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。到达新页面后我读取了正文，整理出下面的要点。',
           tools: [ { name: 'navigate', content: JSON.stringify({ success: true, url: 'https://example.com/guide?page=2', resumed: true }, null, 2) } ],
           content: '### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复' }
+      ] },
+      { id: 'demo5', title: '上下文管理 · 压缩与焚化', createdAt: Date.now() - 900000, updatedAt: Date.now() - 800000, crematorium: [
+        { recallId: 'mem-d7f2a1', name: 'web_search', content: '{"success":false,"error":"无结果"}', ts: Date.now() - 600000 },
+        { recallId: 'mem-3e9b04', name: 'read_page', content: '{"success":true,"title":"早期重复读取","content":"…"}', ts: Date.now() - 500000 }
+      ], messages: [
+        { role: 'summary', text: '【压缩摘要】用户要求调研某主题并输出报告。此前已完成：搜索（一次无结果已焚化）、读取 3 个页面（其中 1 个重复读取已焚化），关键信息已提取完毕。待办：输出最终报告。', ts: Date.now() - 400000, count: 14 },
+        { role: 'user', content: '基于刚才的调研继续，输出最终结论' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '旧消息已压缩成摘要卡，无用的工具结果（重复读取、失败搜索）被记忆焚化工烧掉并留下墓碑，需要时可用 necromancy 凭召回 ID 取回。现在基于摘要与剩余记忆直接输出结论。',
+          tools: [
+            { name: 'read_page', content: JSON.stringify({ success: true, title: '核心资料页', content: '本页保留的关键内容：结论所需的三组数据与来源链接。' }, null, 2) },
+            { name: 'web_search', content: JSON.stringify({ tombstone: true, recallId: 'mem-d7f2a1', tool: 'web_search', reason: '失败结果（负面事实已留档）', chars: 34 } ) },
+            { name: 'read_page', content: JSON.stringify({ tombstone: true, recallId: 'mem-3e9b04', tool: 'read_page', reason: '与此前结果完全重复', chars: 12080 } ) }
+          ],
+          content: '### 最终结论\n调研完成。**上下文管理已生效**：\n- 旧消息压缩为上方摘要卡，token 占用大幅下降\n- 无用工具结果已焚化，墓碑可凭召回 ID 还原\n- 保留的核心记忆见下方工具卡片' }
       ] },
       { id: 'demo3', title: '新对话', createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }
     ];
