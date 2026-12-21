@@ -1,0 +1,1555 @@
+// ==UserScript==
+// @name         AI 网页助手 Pro（Via / 移动端）
+// @namespace    https://workbuddy.cn/ai-assistant
+// @version      2.4.0-r1
+// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
+// @author       WorkBuddy
+// @match        http://*/*
+// @match        https://*/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @run-at       document-end
+// @noframes
+// ==/UserScript==
+
+/*
+ * AI 网页助手 Pro v2.1
+ * - 悬浮球拖拽逻辑对齐 hxtx-hi/Genshin-Wiki-Beautify（毛玻璃球 + 容器定位 + 阈值区分点击 + 坐标持久化 + 边界限制）
+ * - 整体界面改为液态玻璃白色透明效果
+ * - 思考行：思考中显示「思考中…」，完成显示「已思考」，点击可展开思考过程（思考中也可展开）
+ * - 流式输出（SSE），失败自动回退打字机模拟；思考过程 reasoning_content 同步渲染
+ * - Markdown + LaTeX 公式、工具调用折叠成一行、网页注入开关、多厂商预设、模型管理、Exa 免费无密钥搜索
+ * - v2.2：AI 调用跳转/点击类工具换页后，持久化标记 + 恢复悬浮球状态 + 新页自动续接回答（网页注入开启则注入新页内容）
+ * - v2.2：悬浮球图标改为斜体粗体「AI」，不再沿用原神美化的菱形
+ */
+(function () {
+  'use strict';
+
+  var W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+  var NS = 'aiwebassist_';
+
+  /* ============ 厂商预设 ============ */
+  var PRESETS = [
+    { id: 'deepseek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com', models: ['deepseek-chat', 'deepseek-reasoner'] },
+    { id: 'aliyun', name: '阿里云百炼', baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'deepseek-v3'] },
+    { id: 'openrouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', models: ['deepseek/deepseek-chat', 'openai/gpt-4o-mini', 'qwen/qwen3-235b-a22b'] },
+    { id: 'doubao', name: '豆包·火山方舟', baseURL: 'https://ark.cn-beijing.volces.com/api/v3', models: ['doubao-seed-2-2-turbo-261215', 'deepseek-v3-1-250821'] },
+    { id: 'modelscope', name: '魔搭社区', baseURL: 'https://api-inference.modelscope.cn/v1', models: ['Qwen/Qwen3-235B-A22B', 'deepseek-ai/DeepSeek-V3'] },
+    { id: 'openai', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'] },
+    { id: 'zhipu', name: '智谱 GLM', baseURL: 'https://open.bigmodel.cn/api/paas/v4', models: ['glm-4-plus', 'glm-4-air'] },
+    { id: 'kimi', name: 'Kimi 月之暗面', baseURL: 'https://api.moonshot.cn/v1', models: ['moonshot-v1-8k', 'moonshot-v1-32k'] },
+    { id: 'siliconflow', name: '硅基流动', baseURL: 'https://api.siliconflow.cn/v1', models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen3-8B'] },
+    { id: 'baidu', name: '百度千帆', baseURL: 'https://qianfan.baidubce.com/v2', models: ['ernie-4.0-8k', 'deepseek-v3'] },
+    { id: 'hunyuan', name: '腾讯混元', baseURL: 'https://api.hunyuan.cloud.tencent.com/v1', models: ['hunyuan-turbo', 'hunyuan-standard'] },
+    { id: 'custom', name: '自定义', baseURL: '', models: [] }
+  ];
+
+  var DEFAULT_CONFIG = {
+    preset: 'deepseek',
+    baseURL: 'https://api.deepseek.com',
+    apiKey: '',
+    model: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    thinking: true,
+    thinkDepth: 'medium',
+    injectPage: false,
+    searchProvider: 'exa-free',
+    exaKey: '',
+    useStream: true,
+    autoCompact: true,
+    cremator: false,
+    theme: 'teyvat'
+  };
+
+  /* 主题配色：参考 hxtx-hi/Genshin-Wiki-Beautify 的配色方案 */
+  var THEMES = {
+    teyvat:    { name: '提瓦特', c1: '#5b8cff', c2: '#a06bff', c3: '#ffd76a' },
+    liyue:     { name: '璃月',   c1: '#c8913a', c2: '#8c5a1e', c3: '#ffe6a8' },
+    mond:      { name: '蒙德',   c1: '#4fb486', c2: '#2f7d6b', c3: '#c9f5df' },
+    inazuma:   { name: '稻妻',   c1: '#a05ce0', c2: '#e05c9c', c3: '#f3ccff' },
+    fontaine:  { name: '枫丹',   c1: '#3d9be9', c2: '#5ad0d8', c3: '#bfefff' },
+    natlan:    { name: '纳塔',   c1: '#e8643c', c2: '#f0a13c', c3: '#ffd9b8' },
+    snezhnaya: { name: '至冬',   c1: '#7f9fc9', c2: '#b9d4ea', c3: '#eaf4ff' }
+  };
+  function hex2rgba(hex, a) {
+    var h = String(hex).replace('#', '');
+    if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+    var r = parseInt(h.slice(0,2),16), g = parseInt(h.slice(2,4),16), b = parseInt(h.slice(4,6),16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+
+  /* ============ 存储层（跨页持久化，含悬浮球坐标） ============ */
+  var Store = {
+    get: function (key, def) {
+      try {
+        if (typeof GM_getValue !== 'undefined') {
+          var v = GM_getValue(NS + key, undefined);
+          if (v !== undefined && v !== null) return v;
+        }
+      } catch (e) {}
+      try {
+        var raw = W.localStorage.getItem(NS + key);
+        return raw === null ? def : JSON.parse(raw);
+      } catch (e) { return def; }
+    },
+    set: function (key, val) {
+      try { if (typeof GM_setValue !== 'undefined') GM_setValue(NS + key, val); } catch (e) {}
+      try { W.localStorage.setItem(NS + key, JSON.stringify(val)); } catch (e) {}
+    }
+  };
+
+  function getConfig() {
+    var c = Store.get('config', null);
+    if (!c || typeof c !== 'object') c = {};
+    for (var k in DEFAULT_CONFIG) if (!(k in c)) c[k] = DEFAULT_CONFIG[k];
+    return c;
+  }
+  function saveConfig(c) { Store.set('config', c); }
+
+  /* 应用主题配色到悬浮球面板（CSS 变量） */
+  function applyTheme() {
+    var wrap = document.getElementById('aa-wrap');
+    if (!wrap) return;
+    var cfg = getConfig();
+    var t = THEMES[cfg.theme] || THEMES.teyvat;
+    var s = wrap.style;
+    s.setProperty('--aa-c1', t.c1);
+    s.setProperty('--aa-c2', t.c2);
+    s.setProperty('--aa-c1-light', t.c1);
+    s.setProperty('--aa-c2-dark', t.c2);
+    s.setProperty('--aa-c1-rgb', hex2rgba(t.c1, 0).match(/\d+/g).slice(0,3).join(','));
+    s.setProperty('--aa-c2-rgb', hex2rgba(t.c2, 0).match(/\d+/g).slice(0,3).join(','));
+    s.setProperty('--aa-soft-rgb', mixRGB(t.c1, 255, 255, 255, 0.14));
+    s.setProperty('--aa-border-rgb', mixRGB(t.c1, 255, 255, 255, 0.28));
+  }
+  function mixRGB(hex, r2, g2, b2, ratio) {
+    var h = String(hex).replace('#', '');
+    if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+    var r = parseInt(h.slice(0,2),16), g = parseInt(h.slice(2,4),16), b = parseInt(h.slice(4,6),16);
+    return [Math.round(r+(r2-r)*ratio), Math.round(g+(g2-g)*ratio), Math.round(b+(b2-b)*ratio)].join(',');
+  }
+
+  function uid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function newConversation() { return { id: uid(), title: '新对话', messages: [], createdAt: Date.now(), updatedAt: Date.now() }; }
+  function getConversations() {
+    var list = Store.get('conversations', null);
+    if (!Array.isArray(list) || !list.length) { list = [newConversation()]; Store.set('conversations', list); }
+    return list;
+  }
+  function saveConversations(list) { Store.set('conversations', list); }
+
+  var conversations = getConversations();
+  var currentId = Store.get('currentId', conversations[0].id);
+  if (!conversations.some(function (c) { return c.id === currentId; })) currentId = conversations[0].id;
+  function currentConv() {
+    for (var i = 0; i < conversations.length; i++) if (conversations[i].id === currentId) return conversations[i];
+    return conversations[0];
+  }
+  function persist() { saveConversations(conversations); Store.set('currentId', currentId); }
+
+  /* ============ 网络请求 ============ */
+  function httpRequest(opts) {
+    return new Promise(function (resolve, reject) {
+      if (typeof GM_xmlhttpRequest !== 'undefined') {
+        GM_xmlhttpRequest({
+          method: opts.method || 'GET', url: opts.url,
+          headers: opts.headers || {}, data: opts.data, timeout: opts.timeout || 90000,
+          onload: function (r) { resolve({ status: r.status, text: r.responseText, headers: r.responseHeaders || '' }); },
+          onerror: function () { reject(new Error('网络错误')); },
+          ontimeout: function () { reject(new Error('请求超时')); }
+        });
+      } else {
+        fetch(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.data })
+          .then(function (r) { return r.text().then(function (t) { resolve({ status: r.status, text: t, headers: '' }); }); })
+          .catch(function (e) { reject(e); });
+      }
+    });
+  }
+  function normalizeBase(base) {
+    base = (base || '').trim().replace(/\/+$/, '');
+    return base.replace(/\/chat\/completions$/, '');
+  }
+
+  /* ============ 流式聊天（SSE，含思考过程） ============ */
+  function streamChat(payload, cfg, onDelta, onReasoning) {
+    var url = normalizeBase(cfg.baseURL) + '/chat/completions';
+    var headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey };
+    if (cfg.preset === 'openrouter') headers['HTTP-Referer'] = location.origin;
+
+    function fallback() {
+      return httpRequest({ method: 'POST', url: url, headers: headers, data: JSON.stringify(payload) })
+        .then(function (r) {
+          var j;
+          try { j = JSON.parse(r.text); } catch (e) { throw new Error('接口返回非 JSON：' + r.text.slice(0, 160)); }
+          if (j.error) throw new Error(j.error.message || '接口错误');
+          var msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+          var full = msg.content || '';
+          var reasoning = msg.reasoning_content || msg.reasoning || '';
+          if (reasoning) onReasoning(reasoning);
+          return typeWriter(full, onDelta).then(function () {
+            return { content: full, toolCalls: msg.tool_calls || [], reasoning: reasoning };
+          });
+        });
+    }
+
+    if (!cfg.useStream || typeof fetch !== 'function') return fallback();
+
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload) })
+        .then(function (resp) {
+          if (!resp.ok) return resp.text().then(function (t) { throw new Error('HTTP ' + resp.status + '：' + t.slice(0, 200)); });
+          if (!resp.body || !resp.body.getReader) throw new Error('流式不可用');
+          var reader = resp.body.getReader();
+          var decoder = new TextDecoder('utf-8');
+          var buf = '', content = '', reasoningText = '', toolCalls = [];
+
+          function handleLine(line) {
+            line = line.trim();
+            if (!line || line.indexOf('data:') !== 0) return;
+            var data = line.slice(5).trim();
+            if (!data || data === '[DONE]') return;
+            var j;
+            try { j = JSON.parse(data); } catch (e) { return; }
+            if (j.error) throw new Error(j.error.message || '接口错误');
+            var ch = j.choices && j.choices[0];
+            if (!ch) return;
+            var delta = ch.delta || {};
+            var rd = delta.reasoning_content || delta.reasoning || (ch.message && ch.message.reasoning_content);
+            if (rd) { reasoningText += rd; onReasoning(reasoningText); }
+            if (delta.content) { content += delta.content; onDelta(content); }
+            if (delta.tool_calls) {
+              delta.tool_calls.forEach(function (tc) {
+                var idx = (tc.index != null) ? tc.index : 0;
+                if (!toolCalls[idx]) toolCalls[idx] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+                if (tc.id) toolCalls[idx].id = tc.id;
+                if (tc.function) {
+                  if (tc.function.name) toolCalls[idx].function.name += tc.function.name;
+                  if (tc.function.arguments) toolCalls[idx].function.arguments += tc.function.arguments;
+                }
+              });
+            }
+          }
+
+          function pump() {
+            return reader.read().then(function (res) {
+              if (res.done) {
+                buf.split('\n').forEach(handleLine);
+                toolCalls = toolCalls.filter(Boolean);
+                settled = true;
+                resolve({ content: content, toolCalls: toolCalls, reasoning: reasoningText });
+                return;
+              }
+              buf += decoder.decode(res.value, { stream: true });
+              var lines = buf.split('\n');
+              buf = lines.pop();
+              lines.forEach(handleLine);
+              return pump();
+            });
+          }
+          return pump();
+        })
+        .catch(function (e) {
+          if (!settled) { settled = true; fallback().then(resolve, reject); }
+        });
+    });
+  }
+
+  function typeWriter(full, onDelta) {
+    return new Promise(function (resolve) {
+      var i = 0;
+      function step() {
+        i = Math.min(full.length, i + Math.max(2, Math.ceil(full.length / 120)));
+        onDelta(full.slice(0, i));
+        if (i < full.length) setTimeout(step, 16);
+        else resolve();
+      }
+      step();
+    });
+  }
+
+  /* ============ 搜索实现 ============ */
+  function exaFreeSearch(query, numResults) {
+    var BASE = 'https://mcp.exa.ai/mcp';
+    var H = { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' };
+    function parseSSE(text) {
+      var out = '';
+      text.split('\n').forEach(function (l) {
+        l = l.trim();
+        if (l.indexOf('data:') === 0) out += l.slice(5).trim();
+      });
+      try { return JSON.parse(out); } catch (e) { return null; }
+    }
+    return httpRequest({
+      method: 'POST', url: BASE, headers: H,
+      data: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ai-assistant', version: '2.1' } } })
+    }).then(function (r) {
+      var sid = '';
+      (r.headers || '').split('\n').forEach(function (h) {
+        if (h.toLowerCase().indexOf('mcp-session-id:') === 0) sid = h.split(':').slice(1).join(':').trim();
+      });
+      var h2 = Object.assign({}, H);
+      if (sid) h2['Mcp-Session-Id'] = sid;
+      h2['MCP-Protocol-Version'] = '2024-11-05';
+      return httpRequest({
+        method: 'POST', url: BASE, headers: h2,
+        data: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+          params: { name: 'web_search_exa', arguments: { query: query, objective: '找到与查询最相关、信息最新的网页并给出关键内容', numResults: numResults || 5 } } })
+      });
+    }).then(function (r) {
+      var j = parseSSE(r.text);
+      var text = '';
+      if (j && j.result && j.result.content) {
+        j.result.content.forEach(function (c) { if (c.type === 'text') text += c.text + '\n'; });
+      }
+      if (!text && j) text = JSON.stringify(j).slice(0, 3000);
+      return JSON.stringify({ success: true, provider: 'Exa（免费无密钥）', results: text.trim() });
+    }).catch(function (e) {
+      return JSON.stringify({ success: false, error: 'Exa 免费搜索失败：' + e.message });
+    });
+  }
+
+  function exaKeySearch(query, numResults, key) {
+    return httpRequest({
+      method: 'POST', url: 'https://api.exa.ai/search',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+      data: JSON.stringify({ query: query, numResults: numResults || 5, type: 'auto', contents: { text: true, highlights: true } })
+    }).then(function (r) {
+      var d = JSON.parse(r.text);
+      var results = (d.results || []).map(function (x) {
+        return { title: x.title || '', url: x.url || '', snippet: (x.text || (x.highlights || []).join(' ')).slice(0, 600) };
+      });
+      return JSON.stringify({ success: true, provider: 'Exa API', results: results });
+    }).catch(function (e) { return JSON.stringify({ success: false, error: 'Exa 搜索失败：' + e.message }); });
+  }
+
+  function ddgSearch(query, numResults) {
+    return httpRequest({
+      method: 'GET', url: 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query),
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    }).then(function (r) {
+      var doc = new DOMParser().parseFromString(r.text, 'text/html');
+      var nodes = doc.querySelectorAll('.result');
+      var results = [];
+      for (var i = 0; i < nodes.length && i < (numResults || 5); i++) {
+        var a = nodes[i].querySelector('.result__a');
+        var s = nodes[i].querySelector('.result__snippet');
+        if (a) results.push({ title: a.textContent.trim(), url: a.href, snippet: s ? s.textContent.trim().slice(0, 400) : '' });
+      }
+      return JSON.stringify({ success: true, provider: 'DuckDuckGo（免费无密钥）', results: results });
+    }).catch(function (e) { return JSON.stringify({ success: false, error: 'DDG 搜索失败：' + e.message }); });
+  }
+
+  function webSearch(query, numResults) {
+    var cfg = getConfig();
+    if (cfg.searchProvider === 'exa-key') {
+      if (!cfg.exaKey) return Promise.resolve(JSON.stringify({ success: false, error: '未配置 Exa API Key' }));
+      return exaKeySearch(query, numResults, cfg.exaKey);
+    }
+    if (cfg.searchProvider === 'ddg') return ddgSearch(query, numResults);
+    return exaFreeSearch(query, numResults);
+  }
+
+  /* ============ 注入工具 ============ */
+  var TOOLS = [
+    { type: 'function', function: {
+      name: 'read_page',
+      description: '读取当前网页的标题、网址和正文内容。用于理解网页、总结、提取信息。',
+      parameters: { type: 'object', properties: {
+        maxChars: { type: 'number', description: '最多返回字符数，默认 8000' },
+        selector: { type: 'string', description: '可选：只读取某个 CSS 选择器区域内的文字' }
+      } }
+    } },
+    { type: 'function', function: {
+      name: 'click_element',
+      description: '模拟点击网页上的元素，如按钮、链接。可用 CSS 选择器或可见文字定位。',
+      parameters: { type: 'object', properties: {
+        selector: { type: 'string', description: 'CSS 选择器，优先使用' },
+        text: { type: 'string', description: '要点击元素的可见文字' },
+        index: { type: 'number', description: '匹配多个时的序号，默认 0' }
+      } }
+    } },
+    { type: 'function', function: {
+      name: 'navigate',
+      description: '让当前标签页跳转到指定网址。',
+      parameters: { type: 'object', properties: { url: { type: 'string', description: '以 http:// 或 https:// 开头的网址' } }, required: ['url'] }
+    } },
+    { type: 'function', function: {
+      name: 'web_search',
+      description: '联网搜索互联网，返回相关网页标题、链接与摘要。默认使用 Exa 免费无密钥搜索。',
+      parameters: { type: 'object', properties: {
+        query: { type: 'string', description: '搜索关键词或自然语言查询' },
+        numResults: { type: 'number', description: '结果数量，默认 5' }
+      }, required: ['query'] }
+    } }
+  ];
+
+  var TOOL_LABEL = { read_page: '网页读取', click_element: '模拟点击', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
+
+  /* 记忆焚化工 CREMATOR 的召回工具：AI 凭墓碑中的召回 ID 取回原文（仅焚化开启时注入） */
+  var NECRO_TOOL = { type: 'function', function: {
+    name: 'necromancy',
+    description: '凭召回 ID 取回被焚化记忆的完整原文。当历史中某条记忆显示为「已焚化」墓碑且其内容对当前任务重新变得重要时调用。',
+    parameters: { type: 'object', properties: {
+      recallId: { type: 'string', description: '墓碑中标注的召回 ID，如 mem-a3f2c1' }
+    }, required: ['recallId'] }
+  } };
+
+  /* 当前页面内容快照：跳转/点击换页前固化到工具结果，否则旧页内容换页即失（网页注入只存在于当次请求） */
+  function pageSnapshot(maxChars) {
+    try {
+      var cfg = getConfig();
+      if (!cfg.injectPage) return undefined;
+      var text = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
+      if (!text) return undefined;
+      return { title: document.title, fromUrl: location.href, content: text.slice(0, maxChars || 6000) };
+    } catch (e) { return undefined; }
+  }
+
+  function executeTool(name, args) {
+    args = args || {};
+    try {
+      if (name === 'read_page') {
+        var root = document.body || document.documentElement;
+        if (args.selector) { try { var s = document.querySelector(args.selector); if (s) root = s; } catch (e) {} }
+        var text = (root.innerText || root.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+        var max = Math.min(args.maxChars || 8000, 50000);
+        return Promise.resolve(JSON.stringify({ success: true, title: document.title, url: location.href, content: text.slice(0, max), truncated: text.length > max }));
+      }
+      if (name === 'click_element') {
+        var el = null;
+        if (args.selector) { try { el = document.querySelector(args.selector); } catch (e) {} }
+        if (!el && args.text) {
+          var nodes = document.querySelectorAll('a,button,input,[role="button"],[onclick],li,span,div');
+          var m = [];
+          for (var i = 0; i < nodes.length; i++) {
+            var label = (nodes[i].innerText || nodes[i].value || '').trim();
+            if (label && label.indexOf(args.text) !== -1) m.push(nodes[i]);
+          }
+          el = m[args.index || 0] || null;
+        }
+        if (!el) return Promise.resolve(JSON.stringify({ success: false, error: '未找到匹配元素' }));
+        try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+        var clickSnap = pageSnapshot(6000);
+        var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120) };
+        if (clickSnap) { clickRes.pageSnapshot = clickSnap; clickRes.note = '点击可能导致换页，已附当前页内容快照'; }
+        return Promise.resolve(JSON.stringify(clickRes));
+      }
+      if (name === 'navigate') {
+        if (!args.url || !/^https?:\/\//i.test(args.url)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
+        setTimeout(function () { location.href = args.url; }, 300);
+        var navRes = { success: true, url: args.url, note: '即将跳转' };
+        var navSnap = pageSnapshot(6000);
+        if (navSnap) navRes.pageSnapshot = navSnap;
+        return Promise.resolve(JSON.stringify(navRes));
+      }
+      if (name === 'web_search') return webSearch(args.query, args.numResults);
+      if (name === 'necromancy') {
+        // 记忆焚化工的召回：凭召回 ID 从当前会话的焚化账本取回原文
+        var convN = currentConv();
+        var ledger = (convN && convN.crematorium) || [];
+        var rid = String(args.recallId || '');
+        for (var li = 0; li < ledger.length; li++) {
+          if (ledger[li].recallId === rid) {
+            return Promise.resolve(JSON.stringify({ success: true, recallId: rid, tool: ledger[li].name, content: ledger[li].content }));
+          }
+        }
+        return Promise.resolve(JSON.stringify({ success: false, error: '未找到召回 ID ' + rid + ' 对应的记忆（可能已被彻底清除或属于其他会话）' }));
+      }
+      return Promise.resolve(JSON.stringify({ success: false, error: '未知工具：' + name }));
+    } catch (e) { return Promise.resolve(JSON.stringify({ success: false, error: String(e && e.message || e) })); }
+  }
+
+  /* ============ Markdown + 公式渲染 ============ */
+  function ensureKatex(cb) {
+    if (W.katex) return cb(true);
+    var link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';
+    document.head.appendChild(link);
+    var s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';
+    s.onload = function () { cb(true); };
+    s.onerror = function () { cb(false); };
+    document.head.appendChild(s);
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    });
+  }
+
+  function renderMarkdown(text) {
+    var src = String(text == null ? '' : text);
+    var formulas = [];
+    src = src.replace(/\$\$([\s\S]+?)\$\$/g, function (_, f) { formulas.push({ inline: false, f: f }); return '\u0000F' + (formulas.length - 1) + '\u0000'; });
+    src = src.replace(/\$([^$\n]+?)\$/g, function (_, f) { formulas.push({ inline: true, f: f }); return '\u0000F' + (formulas.length - 1) + '\u0000'; });
+
+    var html = esc(src);
+    html = html.replace(/```([\s\S]*?)```/g, function (_, code) { return '<pre><code>' + code.replace(/^\n/, '') + '</code></pre>'; });
+    html = html.replace(/`([^`\n]+?)`/g, '<code>$1</code>');
+    html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>').replace(/^##\s+(.+)$/gm, '<h2>$1</h2>').replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
+    html = html.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+?)\*/g, '$1<em>$2</em>');
+    html = html.replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>');
+    html = html.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>').replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>');
+    html = html.replace(/(<li>[\s\S]*?<\/li>)(?!([\s\S]*?)<li>)/g, '<ul>$1</ul>');
+    html = html.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    html = html.replace(/^\s*---+\s*$/gm, '<hr>');
+    html = html.replace(/\n/g, '<br>');
+
+    html = html.replace(/\u0000F(\d+)\u0000/g, function (_, idx) {
+      var item = formulas[+idx];
+      if (!item) return '';
+      if (W.katex) {
+        try { return W.katex.renderToString(item.f, { displayMode: !item.inline, throwOnError: false }); }
+        catch (e) { return esc((item.inline ? '$' : '$$') + item.f + (item.inline ? '$' : '$$')); }
+      }
+      return esc((item.inline ? '$' : '$$') + item.f + (item.inline ? '$' : '$$'));
+    });
+    return html;
+  }
+
+  /* ============ 液态玻璃样式 ============ */
+  var CSS = '' +
+    '#aa-wrap{all:initial;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",Roboto,sans-serif;' +
+      '--aa-c1:#5b8cff;--aa-c2:#a06bff;--aa-c1-light:#a5b4fc;--aa-c2-dark:#6d28d9;' +
+      '--aa-c1-rgb:91,140,255;--aa-c2-rgb:160,107,255;--aa-soft-rgb:238,242,255;--aa-border-rgb:199,210,254;}' +
+    '#aa-wrap *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}' +
+    /* 悬浮球容器：拖拽移动的是它（对齐 hxtx-hi/Genshin-Wiki-Beautify） */
+    '#aa-stage{position:fixed;left:0;top:0;z-index:2147483000;}' +
+    '#aa-fab{position:relative;width:52px;height:52px;border-radius:50%;' +
+      'background:rgba(255,255,255,.62);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);' +
+      'border:1px solid rgba(255,255,255,.6);box-shadow:0 4px 20px rgba(20,24,48,.18), inset 0 1px 0 rgba(255,255,255,.7);' +
+      'cursor:grab;display:flex;align-items:center;justify-content:center;user-select:none;-webkit-user-select:none;' +
+      'touch-action:none;transition:box-shadow .2s ease, transform .2s ease, opacity .2s ease;}' +
+    '#aa-fab::after{content:"";position:absolute;inset:0;border-radius:50%;background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.18),rgba(var(--aa-c2-rgb),.18));pointer-events:none;}' +
+    /* 悬浮球图标：斜体粗体 AI（不再沿用原神美化的菱形） */
+    '#aa-fab::before{content:"AI";position:relative;z-index:1;font-family:Georgia,"Times New Roman",serif;' +
+      'font-style:italic;font-weight:800;font-size:23px;letter-spacing:-1.5px;line-height:1;' +
+      'background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));-webkit-background-clip:text;background-clip:text;' +
+      '-webkit-text-fill-color:transparent;filter:drop-shadow(0 1px 2px rgba(var(--aa-c1-rgb),.35));pointer-events:none;}' +
+    '#aa-fab:hover{box-shadow:0 8px 28px rgba(20,24,48,.28), inset 0 1px 0 rgba(255,255,255,.8);}' +
+    '#aa-fab:active{cursor:grabbing;transform:scale(.92);}' +
+    '#aa-fab.hidden{opacity:0;transform:scale(.6);pointer-events:none;}' +
+    /* 面板：液态玻璃白色透明 */
+    '#aa-panel{position:absolute;right:0;bottom:68px;width:420px;height:680px;max-width:calc(100vw - 32px);max-height:calc(100vh - 120px);' +
+      'background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(30px) saturate(200%);backdrop-filter:blur(30px) saturate(200%);' +
+      'border:1px solid rgba(255,255,255,.75);box-shadow:0 16px 48px rgba(15,23,42,.24), inset 0 1px 0 rgba(255,255,255,.9);' +
+      'border-radius:18px;display:flex;flex-direction:column;overflow:hidden;transform-origin:bottom right;' +
+      'transition:transform .26s cubic-bezier(.2,.8,.2,1),opacity .2s;z-index:2147483001;}' +
+    '#aa-panel.hidden{transform:scale(.85) translateY(24px);opacity:0;pointer-events:none;}' +
+    '@media (max-width:600px){#aa-panel{position:fixed;inset:0;right:0;bottom:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;border:0;transform-origin:center;}#aa-panel.hidden{transform:translateY(100%);}}' +
+    '#aa-head{height:54px;min-height:54px;display:flex;align-items:center;gap:6px;padding:0 10px;' +
+      'background:rgba(255,255,255,.45);border-bottom:1px solid rgba(255,255,255,.6);color:#374151;}' +
+    '#aa-head .aa-title{font-size:16px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '#aa-ctx{font-size:10px;color:#6b7280;background:rgba(var(--aa-c1-rgb),.08);border:1px solid rgba(var(--aa-c1-rgb),.18);padding:2px 7px;border-radius:999px;white-space:nowrap;flex-shrink:0;}' +
+    '#aa-ctx:empty{display:none;}' +
+    '.aa-ib{width:34px;height:34px;border:0;background:transparent;color:#4b5563;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;}' +
+    '.aa-ib:active{background:rgba(var(--aa-c1-rgb),.12);}.aa-ib svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
+    '#aa-msgs{flex:1;overflow-y:auto;padding:14px 12px;background:rgba(248,250,252,.35);-webkit-overflow-scrolling:touch;}' +
+    '.aa-msg{margin-bottom:14px;display:flex;flex-direction:column;}.aa-msg.user{align-items:flex-end;}.aa-msg.assistant{align-items:flex-start;}' +
+    '.aa-bubble{max-width:90%;padding:10px 13px;border-radius:14px;font-size:14px;line-height:1.7;word-break:break-word;}' +
+    '.aa-msg.user .aa-bubble{background:rgba(var(--aa-c1-rgb),.8);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#fff;border-bottom-right-radius:4px;}' +
+    '.aa-msg.assistant .aa-bubble{background:rgba(255,255,255,.66);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#1f2937;border:1px solid rgba(255,255,255,.8);border-bottom-left-radius:4px;width:100%;}' +
+    '.aa-bubble h1,.aa-bubble h2,.aa-bubble h3{margin:8px 0 4px;font-size:15px;}.aa-bubble pre{background:rgba(15,23,42,.88);color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;font-size:12px;}' +
+    '.aa-bubble code{background:rgba(241,245,249,.9);padding:1px 5px;border-radius:4px;font-size:13px;}.aa-bubble pre code{background:none;padding:0;}' +
+    '.aa-bubble blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid rgba(var(--aa-border-rgb),.9);color:#6b7280;}.aa-bubble ul{margin:6px 0;padding-left:20px;}.aa-bubble a{color:var(--aa-c1);}' +
+    '.aa-bubble .katex-display{overflow-x:auto;}' +
+    /* 思考行：思考中/已思考，点击展开 */
+    '.aa-think{margin:0 0 6px;border-radius:10px;overflow:hidden;font-size:12px;color:var(--aa-c2-dark);background:rgba(var(--aa-soft-rgb),.55);border:1px solid rgba(var(--aa-border-rgb),.7);}' +
+    '.aa-think-row{display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;user-select:none;}' +
+    '.aa-think-row .aa-chevron{margin-left:auto;transition:transform .2s;font-size:14px;}' +
+    '.aa-think.open .aa-chevron{transform:rotate(90deg);}' +
+    '.aa-think-detail{display:none;padding:0 10px 8px;color:var(--aa-c2-dark);line-height:1.6;white-space:pre-wrap;max-height:220px;overflow:auto;}' +
+    '.aa-think.open .aa-think-detail{display:block;}' +
+    '.aa-toolbar{margin:2px 0 6px;max-width:100%;border:1px solid rgba(var(--aa-border-rgb),.7);background:rgba(var(--aa-soft-rgb),.5);border-radius:10px;overflow:hidden;}' +
+    '.aa-toolrow{display:flex;align-items:center;gap:6px;padding:7px 10px;font-size:12px;color:var(--aa-c1);cursor:pointer;user-select:none;}' +
+    '.aa-toolrow .aa-chevron{margin-left:auto;transition:transform .2s;}.aa-toolbar.open .aa-chevron{transform:rotate(90deg);}' +
+    '.aa-tooldetail{display:none;padding:0 10px 8px;}.aa-toolbar.open .aa-tooldetail{display:block;}' +
+    '.aa-tooldetail .aa-titem{margin-top:6px;font-size:11px;color:var(--aa-c2-dark);}.aa-tooldetail .aa-titem b{color:var(--aa-c2-dark);}' +
+    '.aa-tooldetail pre{margin:3px 0 0;white-space:pre-wrap;word-break:break-all;background:rgba(255,255,255,.75);padding:6px;border-radius:6px;max-height:160px;overflow:auto;font-size:11px;}' +
+    '.aa-tomb{color:#9aa0a6;font-style:italic;}.aa-tomb .aa-ti{color:#e0703a;font-style:normal;font-weight:600;}' +
+    '.aa-sumcard{background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.08),rgba(var(--aa-c2-rgb),.08));border:1px dashed rgba(var(--aa-c1-rgb),.4);border-radius:10px;padding:8px 10px;font-size:12px;}' +
+    '.aa-sumcard .aa-sumhead{font-weight:600;color:var(--aa-c2-dark);font-size:12px;margin-bottom:4px;}' +
+    '.aa-sumcard .aa-sumtext{color:var(--aa-muted,#6b7280);font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto;overscroll-behavior:contain;}' +
+    '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
+    '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
+    '#aa-inputbar{border-top:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.5);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px;}' +
+    '.aa-ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}' +
+    '.aa-sel{border:1px solid rgba(255,255,255,.8);border-radius:8px;padding:5px 7px;font-size:12px;background:rgba(255,255,255,.7);color:#374151;max-width:46%;font-family:inherit;}' +
+    '.aa-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#4b5563;cursor:pointer;background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.75);border-radius:8px;padding:5px 8px;}' +
+    '.aa-toggle.on{background:rgba(var(--aa-soft-rgb),.8);color:var(--aa-c1);}.aa-dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
+    '.aa-row{display:flex;gap:8px;align-items:flex-end;}' +
+    '#aa-input{flex:1;resize:none;border:1px solid rgba(255,255,255,.9);border-radius:12px;padding:9px 12px;font-size:14px;line-height:1.4;max-height:110px;min-height:40px;font-family:inherit;outline:none;background:rgba(255,255,255,.7);color:#1f2937;}' +
+    '#aa-input:focus{border-color:var(--aa-c1-light);}' +
+    '#aa-send{width:42px;height:42px;flex:none;border:0;border-radius:12px;background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(var(--aa-c1-rgb),.3);}' +
+    '#aa-send:disabled{opacity:.5;}#aa-send svg{width:20px;height:20px;fill:currentColor;}' +
+    '#aa-drawer{position:absolute;inset:0;z-index:5;display:flex;transform:translateX(-100%);transition:transform .26s cubic-bezier(.2,.8,.2,1);}' +
+    '#aa-drawer.open{transform:translateX(0);}#aa-drawer .aa-mask{position:absolute;inset:0;background:rgba(15,23,42,.35);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);}' +
+    '#aa-drawer .aa-side{position:relative;width:82%;max-width:320px;height:100%;background:rgba(255,255,255,.86);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);display:flex;flex-direction:column;}' +
+    '.aa-side-head{padding:14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(255,255,255,.7);}.aa-side-head b{font-size:15px;flex:1;}' +
+    '.aa-new{border:0;background:var(--aa-c1);color:#fff;border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer;}' +
+    '#aa-convlist{flex:1;overflow-y:auto;padding:8px;}' +
+    '.aa-conv{display:flex;align-items:center;gap:8px;padding:11px 10px;border-radius:10px;cursor:pointer;margin-bottom:4px;}.aa-conv.active{background:rgba(var(--aa-soft-rgb),.8);}' +
+    '.aa-conv .aa-ct{font-size:14px;color:#1f2937;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.aa-conv .aa-cd{font-size:11px;color:#9ca3af;}.aa-conv .aa-del{border:0;background:transparent;color:#9ca3af;font-size:16px;padding:2px 6px;cursor:pointer;}' +
+    '#aa-setmask{position:absolute;inset:0;z-index:9;background:rgba(15,23,42,.4);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:14px;}' +
+    '#aa-setmask.open{display:flex;}.aa-set{width:100%;max-width:380px;background:rgba(255,255,255,.88);-webkit-backdrop-filter:blur(30px) saturate(200%);backdrop-filter:blur(30px) saturate(200%);border:1px solid rgba(255,255,255,.9);box-shadow:0 16px 48px rgba(15,23,42,.25);border-radius:16px;padding:16px;max-height:92%;overflow:auto;}' +
+    '.aa-set h3{margin:0 0 12px;font-size:17px;}.aa-field{margin-bottom:10px;}.aa-field label{display:block;font-size:12px;color:#6b7280;margin-bottom:4px;}' +
+    '.aa-field input,.aa-field select{width:100%;border:1px solid rgba(255,255,255,.9);border-radius:9px;padding:9px 11px;font-size:14px;outline:none;font-family:inherit;background:rgba(255,255,255,.75);color:#1f2937;}' +
+    '.aa-field input:focus{border-color:var(--aa-c1-light);}.aa-sub{font-size:12px;font-weight:600;color:#374151;margin:14px 0 6px;border-top:1px solid rgba(255,255,255,.8);padding-top:10px;}' +
+    '.aa-chips{display:flex;flex-wrap:wrap;gap:6px;}.aa-chip{font-size:12px;background:rgba(243,244,246,.9);border-radius:16px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;color:#374151;}.aa-chip .x{cursor:pointer;color:#9ca3af;}' +
+    '.aa-btnline{display:flex;gap:8px;margin-top:8px;}.aa-btnline button{flex:1;padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.7);font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
+    '.aa-set-btns{display:flex;gap:10px;margin-top:14px;}.aa-set-btns button{flex:1;padding:11px;border-radius:10px;border:0;font-size:14px;cursor:pointer;}.aa-save{background:var(--aa-c1);color:#fff;}.aa-cancel{background:rgba(243,244,246,.9);color:#374151;}' +
+    '.aa-hint{font-size:11px;color:#9ca3af;line-height:1.6;margin-top:10px;}' +
+    '#aa-toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:rgba(17,24,39,.9);color:#fff;font-size:13px;padding:8px 14px;border-radius:20px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;}' +
+    '#aa-toast.show{opacity:1;}' +
+    /* 滚动穿透防护：面板内滚动容器隔离滚动链 */
+    '#aa-msgs,#aa-convlist,.aa-set,.aa-think-detail,.aa-tooldetail pre,.aa-bubble pre,.aa-bubble .katex-display{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}' +
+    /* 自定义模型下拉菜单（模仿 aichat 胶囊按钮，替代原生 select） */
+    '.aa-modelbox{position:relative;display:inline-flex;max-width:60%;}' +
+    '.aa-modelbtn{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:1px solid rgba(var(--aa-border-rgb),.9);border-radius:16px;padding:5px 9px 5px 7px;font-size:12px;background:rgba(255,255,255,.55);color:var(--aa-c2-dark);cursor:pointer;font-family:inherit;white-space:nowrap;}' +
+    '.aa-modelbtn .aa-mico{flex:none;width:15px;height:15px;display:flex;align-items:center;justify-content:center;}' +
+    '.aa-modelbtn .aa-mico svg{width:14px;height:14px;}' +
+    '.aa-modelbtn .aa-mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;}' +
+    '.aa-modelbtn .aa-mcaret{font-size:10px;color:var(--aa-c1);transition:transform .2s;flex:none;}' +
+    '.aa-modelbox.open .aa-mcaret{transform:rotate(180deg);}' +
+    '.aa-modelmenu{display:none;position:absolute;left:0;bottom:calc(100% + 6px);min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:rgba(255,255,255,.94);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:1px solid rgba(255,255,255,.9);box-shadow:0 10px 32px rgba(15,23,42,.2);border-radius:14px;padding:5px;z-index:40;}' +
+    '.aa-modelbox.open .aa-modelmenu{display:block;}' +
+    '.aa-modelmenu .aa-mopt{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:9px;font-size:13px;color:#374151;cursor:pointer;}' +
+    '.aa-modelmenu .aa-mopt:hover{background:rgba(var(--aa-soft-rgb),.9);}' +
+    '.aa-modelmenu .aa-mopt.active{color:var(--aa-c1);font-weight:600;background:rgba(var(--aa-c1-rgb),.1);}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-ico{width:16px;height:16px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--aa-c1);}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-ico svg{width:15px;height:15px;}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-check{color:var(--aa-c1);font-weight:700;flex:none;}' +
+    /* 主题配色圆点 */
+    '.aa-themes{display:flex;gap:9px;flex-wrap:wrap;align-items:center;}' +
+    '.aa-theme-dot{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid rgba(255,255,255,.85);box-shadow:0 1px 5px rgba(15,23,42,.18);transition:transform .15s;}' +
+    '.aa-theme-dot:hover{transform:scale(1.12);}' +
+    '.aa-theme-dot.active{outline:2px solid var(--aa-c2);outline-offset:2px;}' +
+    /* 全屏遮罩阻止滚动穿透（面板打开时锁定背景） */
+    'body.aa-lock,html.aa-lock{overflow:hidden!important;touch-action:none;}';
+
+  function injectStyle() {
+    var style = document.createElement('style');
+    style.textContent = CSS;
+    (document.head || document.documentElement).appendChild(style);
+    ensureKatex(function () {});
+  }
+
+  var ICON_MENU = '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>';
+  var ICON_GEAR = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.4.5.7.94.72H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>';
+  var ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  var ICON_SEND = '<svg viewBox="0 0 24 24"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></svg>';
+  var ICON_BOT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>';
+  var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
+
+  /* ============ 构建 UI ============ */
+  function buildUI() {
+    var wrap = document.createElement('div');
+    wrap.id = 'aa-wrap';
+    wrap.innerHTML = '' +
+      '<div id="aa-stage">' +
+        '<div id="aa-panel" class="hidden">' +
+          '<div id="aa-head">' +
+            '<button class="aa-ib" id="aa-menu">' + ICON_MENU + '</button>' +
+            '<div class="aa-title">AI 助手</div>' +
+            '<span id="aa-ctx" title="本次请求的上下文用量（估算）"></span>' +
+            '<button class="aa-ib" id="aa-setting">' + ICON_GEAR + '</button>' +
+            '<button class="aa-ib" id="aa-close">' + ICON_CLOSE + '</button>' +
+          '</div>' +
+          '<div id="aa-msgs"></div>' +
+          '<div id="aa-inputbar">' +
+            '<div class="aa-ctl">' +
+              '<div class="aa-modelbox" id="aa-modelbox">' +
+                '<button class="aa-modelbtn" id="aa-modelbtn" type="button" title="选择对话模型">' +
+                  '<span class="aa-mico">' + ICON_BOT + '</span>' +
+                  '<span class="aa-mname" id="aa-mname">选择模型</span>' +
+                  '<span class="aa-mcaret">▾</span>' +
+                '</button>' +
+                '<div class="aa-modelmenu" id="aa-modelmenu"></div>' +
+              '</div>' +
+              '<span class="aa-toggle on" id="aa-think"><span class="aa-dot"></span>思考</span>' +
+              '<select class="aa-sel" id="aa-depth" title="思考深度" style="max-width:100px"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>' +
+            '</div>' +
+            '<div class="aa-row">' +
+              '<textarea id="aa-input" rows="1" placeholder="输入消息，可让我读网页 / 点击 / 搜索…"></textarea>' +
+              '<button id="aa-send">' + ICON_SEND + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="aa-drawer"><div class="aa-mask" id="aa-mask"></div><div class="aa-side">' +
+            '<div class="aa-side-head"><b>对话列表</b><button class="aa-new" id="aa-new">+ 新对话</button></div>' +
+            '<div id="aa-convlist"></div>' +
+          '</div></div>' +
+          '<div id="aa-setmask"><div class="aa-set">' +
+            '<h3>设置</h3>' +
+            '<div class="aa-field"><label>主题配色（参考原神美化）</label><div class="aa-themes" id="s-themes"></div></div>' +
+            '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
+            '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
+            '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
+            '<div class="aa-sub">模型管理</div>' +
+            '<div class="aa-chips" id="s-models"></div>' +
+            '<div class="aa-btnline"><input id="s-newmodel" placeholder="添加模型 ID" style="flex:1"><button id="s-addmodel">添加</button><button id="s-fetchmodels">拉取</button></div>' +
+            '<div class="aa-sub">对话行为</div>' +
+            '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
+            '<div class="aa-field"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
+            '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
+            '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>每次提问注入当前网页内容（默认关闭）</div>' +
+            '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
+            '<div class="aa-sub">上下文管理</div>' +
+            '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
+            '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
+            '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
+            '<div class="aa-set-btns"><button class="aa-cancel" id="s-cancel">取消</button><button class="aa-save" id="s-save">保存</button></div>' +
+            '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 模拟点击 / 网页跳转 / 联网搜索（Exa 免费）。回答支持 Markdown 与 LaTeX 公式。</div>' +
+          '</div></div>' +
+          '<div id="aa-toast"></div>' +
+        '</div>' +
+        '<div id="aa-fab" title="AI 助手 · 拖动可移动"></div>' +
+      '</div>';
+    (document.body || document.documentElement).appendChild(wrap);
+
+    var $ = function (s) { return wrap.querySelector(s); };
+    var stage = $('#aa-stage'), fab = $('#aa-fab'), panel = $('#aa-panel'), msgs = $('#aa-msgs');
+    var input = $('#aa-input'), sendBtn = $('#aa-send');
+    var drawer = $('#aa-drawer'), convlist = $('#aa-convlist');
+    var setmask = $('#aa-setmask'), toast = $('#aa-toast');
+    var modelBox = $('#aa-modelbox'), modelBtn = $('#aa-modelbtn'), modelMenu = $('#aa-modelmenu'), modelName = $('#aa-mname');
+    var depthSel = $('#aa-depth'), thinkBtn = $('#aa-think');
+
+    /* 顶栏显示本次请求上下文 token 用量（估算） */
+    function updateCtxDisplay(tokens) {
+      var el = $('#aa-ctx');
+      if (!el || !tokens) return;
+      el.textContent = tokens >= 1000 ? '≈' + (tokens / 1000).toFixed(1) + 'k tk' : '≈' + tokens + ' tk';
+    }
+
+    function toastMsg(t) {
+      toast.textContent = t; toast.classList.add('show');
+      clearTimeout(toastMsg._t);
+      toastMsg._t = setTimeout(function () { toast.classList.remove('show'); }, 1800);
+    }
+
+    /* ============ 悬浮球拖拽（对齐 hxtx-hi/Genshin-Wiki-Beautify） ============ */
+    var isDragging = false, hasMoved = false;
+    var startX, startY, origX, origY, currentX = 0, currentY = 0;
+
+    function setPos(x, y) {
+      stage.style.setProperty('left', x + 'px', 'important');
+      stage.style.setProperty('top', y + 'px', 'important');
+      stage.style.setProperty('right', 'auto', 'important');
+      stage.style.setProperty('bottom', 'auto', 'important');
+    }
+    function resetPos() {
+      var w = fab.offsetWidth || 52, h = fab.offsetHeight || 52;
+      var isMobile = window.innerWidth <= 768;
+      var defRight = isMobile ? 14 : 18, defBottom = isMobile ? 24 : 60;
+      currentX = Math.max(0, window.innerWidth - defRight - w);
+      currentY = Math.max(0, window.innerHeight - defBottom - h);
+      setPos(currentX, currentY);
+      Store.set('pos', '');
+    }
+    var savedPos = Store.get('pos', '');
+    if (savedPos) {
+      var parts = String(savedPos).split(',');
+      if (parts.length === 2) {
+        currentX = parseFloat(parts[0]) || 0; currentY = parseFloat(parts[1]) || 0;
+        setPos(currentX, currentY);
+      }
+    }
+    requestAnimationFrame(function () { if (!savedPos) resetPos(); });
+
+    function onDown(e) {
+      isDragging = true; hasMoved = false;
+      var touch = e.touches ? e.touches[0] : e;
+      startX = touch.clientX; startY = touch.clientY;
+      var rect = stage.getBoundingClientRect();
+      origX = rect.left; origY = rect.top;
+      currentX = origX; currentY = origY;
+      e.stopPropagation();
+    }
+    function onMove(e) {
+      if (!isDragging) return;
+      var touch = e.touches ? e.touches[0] : e;
+      var dx = touch.clientX - startX, dy = touch.clientY - startY;
+      var threshold = e.touches ? 8 : 3;
+      if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) hasMoved = true;
+      var newX = Math.max(0, Math.min(origX + dx, window.innerWidth - stage.offsetWidth));
+      var newY = Math.max(0, Math.min(origY + dy, window.innerHeight - stage.offsetHeight));
+      setPos(newX, newY);
+      currentX = newX; currentY = newY;
+      if (e.touches) e.preventDefault();
+    }
+    function onUp() {
+      if (!isDragging) return;
+      isDragging = false;
+      if (hasMoved) Store.set('pos', currentX + ',' + currentY);
+    }
+    fab.addEventListener('mousedown', onDown);
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    fab.addEventListener('touchstart', onDown, { passive: false });
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+
+    /* 滚动穿透兜底：面板内滚到边界时阻止事件传到背景网页（iOS/WebKit） */
+    function guardScroll(el) {
+      if (!el) return;
+      var sy = 0;
+      el.addEventListener('touchstart', function (e) { sy = e.touches[0].clientY; }, { passive: true });
+      el.addEventListener('touchmove', function (e) {
+        var dy = e.touches[0].clientY - sy;
+        var atTop = el.scrollTop <= 0;
+        var atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        if ((dy > 0 && atTop) || (dy < 0 && atBottom)) {
+          e.preventDefault();
+        } else {
+          e.stopPropagation();
+        }
+      }, { passive: false });
+    }
+    guardScroll(msgs);
+    guardScroll(convlist);
+    guardScroll($('.aa-set'));
+    guardScroll(modelMenu);
+
+    /* ============ 面板控制 ============ */
+    function openPanel() {
+      panel.classList.remove('hidden'); fab.classList.add('hidden');
+      document.documentElement.classList.add('aa-lock'); document.body.classList.add('aa-lock');
+      renderMessages(); renderConvList(); refreshControls(); applyTheme();
+    }
+    function closePanel() {
+      panel.classList.add('hidden'); fab.classList.remove('hidden');
+      document.documentElement.classList.remove('aa-lock'); document.body.classList.remove('aa-lock');
+      closeModelMenu();
+    }
+
+    // 点击球体展开（拖拽时不触发，对齐原项目 hasMoved 判断）
+    fab.addEventListener('click', function (e) {
+      if (hasMoved) { e.stopPropagation(); hasMoved = false; return; }
+      e.stopPropagation();
+      openPanel();
+    });
+
+    function renderModelOptions(current, models) {
+      var list = models.slice();
+      if (list.indexOf(current) === -1) list.unshift(current);
+      modelName.textContent = current;
+      modelMenu.innerHTML = list.map(function (m) {
+        var active = m === current;
+        return '<div class="aa-mopt' + (active ? ' active' : '') + '" data-model="' + esc(m) + '">' +
+          '<span class="aa-mo-ico">' + ICON_BOT + '</span>' +
+          '<span class="aa-mo-name">' + esc(m) + '</span>' +
+          (active ? '<span class="aa-mo-check">' + ICON_CHECK + '</span>' : '') +
+          '</div>';
+      }).join('');
+    }
+    function toggleModelMenu(e) {
+      if (e) e.stopPropagation();
+      modelBox.classList.toggle('open');
+    }
+    function closeModelMenu() { modelBox.classList.remove('open'); }
+
+    function refreshControls() {
+      var cfg = getConfig();
+      renderModelOptions(cfg.model, (cfg.models && cfg.models.length) ? cfg.models : [cfg.model]);
+      thinkBtn.className = 'aa-toggle' + (cfg.thinking ? ' on' : '');
+      depthSel.value = cfg.thinkDepth || 'medium';
+      depthSel.style.display = cfg.thinking ? '' : 'none';
+    }
+
+    function renderMessages() {
+      var conv = currentConv();
+      var html = '';
+      if (!conv.messages.length) {
+        html = '<div class="aa-msg assistant"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>';
+      }
+      conv.messages.forEach(function (m) {
+        if (m.role === 'summary') {
+          html += '<div class="aa-msg assistant"><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (m.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(m.text || '') + '</div></div></div></div>';
+        }
+        else if (m.role === 'user') {
+          html += '<div class="aa-msg user"><div class="aa-bubble">' + esc(m.content) + '</div></div>';
+        } else if (m.role === 'assistant') {
+          var tools = m.tools || [];
+          var toolHtml = '';
+          if (tools.length) {
+            var rows = tools.map(function (t) {
+              var body = t.content || '';
+              var tomb = null;
+              try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
+              if (tomb) {
+                return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
+                  esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
+              }
+              try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
+              return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre></div>';
+            }).join('');
+            toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
+              var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
+              return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
+            }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
+          }
+          // 思考行：思考中 / 已思考，均可点击展开
+          var thinkHtml = '';
+          if (m.think) {
+            var label = m.thinking ? '思考中…' : '已思考';
+            var detail = m.reasoning ? esc(m.reasoning) : (m.thinking ? '正在分析这个问题…' : '（无思考过程记录）');
+            thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
+          }
+          var bodyHtml = m.content ? renderMarkdown(m.content) : '';
+          var typing = (W.AIAssistant && W.AIAssistant._typing && m === conv.messages[conv.messages.length - 1])
+            ? '<span class="aa-typing"><i></i><i></i><i></i></span>' : '';
+          html += '<div class="aa-msg assistant"><div class="aa-bubble">' + thinkHtml + toolHtml + bodyHtml + typing + '</div></div>';
+        }
+      });
+      msgs.innerHTML = html;
+      msgs.scrollTop = msgs.scrollHeight;
+    }
+
+    // 工具条 / 思考行展开收起（事件委托）
+    msgs.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-tool-toggle]');
+      if (t) { t.parentNode.classList.toggle('open'); return; }
+      var th = e.target.closest('[data-think-toggle]');
+      if (th) { th.parentNode.classList.toggle('open'); return; }
+    });
+
+    function renderConvList() {
+      convlist.innerHTML = conversations.map(function (c) {
+        var last = c.messages.length ? (c.messages[c.messages.length - 1].content || '工具调用') : '暂无消息';
+        return '<div class="aa-conv ' + (c.id === currentId ? 'active' : '') + '" data-id="' + c.id + '">' +
+          '<span class="aa-ct">' + esc(c.title || '新对话') + '</span>' +
+          '<span class="aa-cd">' + esc(String(last).slice(0, 10)) + '</span>' +
+          '<button class="aa-del" data-del="' + c.id + '">✕</button></div>';
+      }).join('');
+    }
+
+    function setTyping(on) {
+      if (!W.AIAssistant) return;
+      W.AIAssistant._typing = !!on;
+      sendBtn.disabled = !!on;
+      renderMessages();
+    }
+
+    /* 粗估 token 数：中英混合按 字符数/1.8 估算 */
+    function estimateTk(s) { return Math.ceil((s || '').length / 1.8); }
+
+    function buildMessages(conv, cfg) {
+      var pageInfo = '';
+      if (cfg.injectPage) {
+        var text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 4000);
+        pageInfo = '\n\n【当前网页内容（自动注入·摘要）】\n标题：' + document.title + '\n网址：' + location.href + '\n正文：' + text +
+                   '\n（注入仅为摘要。需要完整内容请调用 read_page，其结果会完整保留在对话历史中）';
+      }
+      var out = [{
+        role: 'system',
+        content: '你是一个运行在用户浏览器中的 AI 助手，默认用中文简洁清晰地回答，支持 Markdown 与 LaTeX 公式。' +
+                 '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
+                 '重要：你拥有完整的对话历史。换页续接时直接基于历史继续任务，不要重复梳理或重新获取已获取过的内容。' +
+                 '当你跳转到新页面时，跳转前页面的内容快照会附在跳转工具的返回结果（pageSnapshot）里并永久保留；需要跨页面总结时，回顾历史中所有已访问页面的内容，不要遗漏任何一页。' +
+                 (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
+                 '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title + pageInfo
+      }];
+      conv.messages.forEach(function (m) {
+        if (m.role === 'summary') {
+          // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
+          out.push({ role: 'system', content: '【此前对话的压缩摘要（原始消息已压缩）】\n' + (m.text || '') });
+        }
+        else if (m.role === 'user') out.push({ role: 'user', content: m.content || '' });
+        else if (m.role === 'assistant') {
+          // 多轮工具调用（含多次跳转换页续接）必须回传 tool_calls，否则 API 报 tool_call_id 匹配错误
+          var am = { role: 'assistant', content: m.content || '' };
+          if (m.apiToolCalls && m.apiToolCalls.length) am.tool_calls = m.apiToolCalls;
+          out.push(am);
+        }
+        else if (m.role === 'tool') out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' });
+      });
+
+      // —— 上下文预算管理：多次跳转后历史工具结果会快速膨胀，超预算时从最旧的开始截断 ——
+      var BUDGET = 24000, KEEP_TAIL = 6, total = 0;
+      var costs = out.map(function (m) { var c = estimateTk(JSON.stringify(m)); total += c; return c; });
+      if (total > BUDGET) {
+        for (var i = 1; i < out.length - KEEP_TAIL && total > BUDGET; i++) {
+          var m2 = out[i];
+          if (m2.role === 'tool' && m2.content && m2.content.length > 2000) {
+            total -= costs[i];
+            m2.content = m2.content.slice(0, 1500) + '\n…（早期工具结果已截断以控制上下文长度）';
+            costs[i] = estimateTk(m2.content); total += costs[i];
+          } else if (m2.role === 'assistant' && !m2.tool_calls && m2.content && m2.content.length > 2000) {
+            total -= costs[i];
+            m2.content = m2.content.slice(0, 1500) + '\n…（早期回答已截断）';
+            costs[i] = estimateTk(m2.content); total += costs[i];
+          }
+        }
+      }
+      return { messages: out, tokens: total };
+    }
+
+    /* ============ 上下文管理：压缩（默认开）+ 记忆焚化工 CREMATOR（默认关） ============ */
+    var COMPACT_AT = 16000;   // 触发阈值（tk），低于硬预算 24000，留出生成空间
+    var PROTECT_TAIL = 6;     // 最近 N 条消息永远不动
+
+    /* 内部用的非流式请求（压缩摘要 / 焚化判定），不影响主对话的流式设置 */
+    function simpleChat(messages, cfg) {
+      var payload = { model: cfg.model, messages: messages, stream: false };
+      return httpRequest({
+        method: 'POST',
+        url: normalizeBase(cfg.baseURL) + '/chat/completions',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey },
+        data: JSON.stringify(payload), timeout: 120000
+      }).then(function (r) {
+        var j;
+        try { j = JSON.parse(r.text); } catch (e) { throw new Error('接口返回非 JSON'); }
+        if (j.error) throw new Error(j.error.message || '接口错误');
+        var msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+        return msg.content || '';
+      });
+    }
+
+    function estimateConvTk(conv, cfg) {
+      var total = 500;
+      if (cfg.injectPage) total += estimateTk((document.body ? document.body.innerText : '').slice(0, 4000));
+      conv.messages.forEach(function (m) { total += estimateTk(JSON.stringify(m)); });
+      return total;
+    }
+
+    function msgBrief(m) {
+      var c = (m.content || '').replace(/\s+/g, ' ').trim();
+      return c.length > 120 ? c.slice(0, 60) + ' … ' + c.slice(-40) : c;
+    }
+
+    /* —— 上下文压缩：把较早的消息用 AI 摘要成一条 summary 消息（保留最近 PROTECT_TAIL 条完整） —— */
+    function compactContext(conv, cfg) {
+      var u = -1;
+      for (var i = conv.messages.length - 1; i >= 0; i--) {
+        if (conv.messages[i].role === 'user') { u = i; break; }
+      }
+      // 边界：从最后一条 user 消息开始的内容原样保留（避免切断 assistant/tool_calls 配对）
+      var cut = u > PROTECT_TAIL ? u : PROTECT_TAIL;
+      if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
+      var olds = conv.messages.slice(0, cut);
+      var oldTk = olds.reduce(function (s, m) { return s + estimateTk(JSON.stringify(m)); }, 0);
+      if (oldTk < COMPACT_AT * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
+
+      var lines = olds.map(function (m) {
+        if (m.role === 'user') return '[用户] ' + (m.content || '');
+        if (m.role === 'summary') return '[早期摘要] ' + (m.text || '');
+        if (m.role === 'assistant') {
+          var t = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return TOOL_LABEL[x.name] || x.name; }).join('、') + '）' : '';
+          return '[助手' + t + '] ' + msgBrief(m);
+        }
+        if (m.role === 'tool') {
+          var tool = TOOL_LABEL[m.name] || m.name || '工具';
+          return '[工具结果·' + tool + '] ' + msgBrief(m);
+        }
+        return '';
+      }).filter(Boolean).join('\n');
+
+      toastMsg('上下文较长，正在压缩旧消息…');
+      return simpleChat([
+        { role: 'system', content: '你是对话上下文压缩器。把下面的对话历史压缩成一份高密度中文摘要，供 AI 继续此任务时使用。必须保留：用户的目标与所有要求、已完成的关键步骤与结论、工具结果中的重要信息（网页要点、搜索结果、跳转过的页面及各页关键内容）、待办事项。直接输出摘要正文，不要任何开场白。' },
+        { role: 'user', content: '对话历史：\n' + lines }
+      ], cfg).then(function (sum) {
+        if (!sum || !sum.trim()) throw new Error('空摘要');
+        conv.messages = [{ role: 'summary', text: sum.trim(), ts: Date.now(), count: olds.length }].concat(conv.messages.slice(cut));
+        persist(); renderMessages();
+        toastMsg('已压缩 ' + olds.length + ' 条旧消息');
+        return true;
+      });
+    }
+
+    /* —— 记忆焚化工 CREMATOR：确定性焚化 + T1 模型判定轮次，被焚化结果替换为墓碑（可凭召回ID还原） —— */
+    function makeRecallId() { return 'mem-' + Math.random().toString(36).slice(2, 8); }
+
+    function tombstoneOf(m) {
+      try { var j = JSON.parse(m.content); return j && j.tombstone ? j : null; } catch (e) { return null; }
+    }
+
+    function burnMessage(conv, m, reason) {
+      var recallId = makeRecallId();
+      if (!conv.crematorium) conv.crematorium = [];
+      conv.crematorium.push({ recallId: recallId, name: m.name, content: m.content, ts: Date.now() });
+      m.content = JSON.stringify({ tombstone: true, recallId: recallId, tool: m.name, reason: reason, chars: (m.content || '').length });
+      m.tombstone = true;
+      // 同步更新所属 assistant 消息的 tools 显示副本，保持界面一致
+      conv.messages.forEach(function (am) {
+        if (am.role !== 'assistant' || !am.tools) return;
+        am.tools.forEach(function (t) {
+          if (t.toolCallId === m.tool_call_id) t.content = m.content;
+        });
+      });
+      return recallId;
+    }
+
+    function cremate(conv, cfg) {
+      // 候选：较早的、尚未焚化的真实工具结果（最近 PROTECT_TAIL 条受保护）
+      var candidates = conv.messages.slice(0, Math.max(0, conv.messages.length - PROTECT_TAIL))
+        .filter(function (m) { return m.role === 'tool' && m.name && !m.tombstone; });
+      if (!candidates.length) return Promise.resolve(false);
+
+      /* 第一层：确定性焚化——字节级重复的结果、明确失败的结果，无需询问模型 */
+      var seen = {}, autoBurn = 0;
+      candidates.forEach(function (m) {
+        if (m.tombstone) return;
+        var ok = null;
+        try { ok = JSON.parse(m.content); } catch (e) {}
+        if (ok && ok.success === false) { burnMessage(conv, m, '失败结果（负面事实已留档）'); autoBurn++; m.tombstone = true; return; }
+        if (ok && ok.tombstone) return;
+        var key = m.name + '|' + (m.content || '');
+        if (seen[key]) { burnMessage(conv, m, '与此前结果完全重复'); autoBurn++; m.tombstone = true; }
+        else seen[key] = true;
+      });
+
+      /* 第二层 T1：候选表交给模型判定哪些可以安全遗忘 */
+      var rest = candidates.filter(function (m) { return !m.tombstone; });
+      if (!rest.length) {
+        persist(); renderMessages();
+        if (autoBurn) toastMsg('焚化完成：' + autoBurn + ' 条死记忆');
+        return Promise.resolve(autoBurn > 0);
+      }
+      var table = rest.map(function (m, i) {
+        return (i + 1) + '. [' + (TOOL_LABEL[m.name] || m.name) + '] ' + estimateTk(m.content) + 'tk · 开头: ' + (m.content || '').slice(0, 80).replace(/\s+/g, ' ') + ' · 结尾: ' + (m.content || '').slice(-60).replace(/\s+/g, ' ');
+      }).join('\n');
+      toastMsg('记忆焚化工判定中…');
+      return simpleChat([
+        { role: 'system', content: '你是记忆焚化工。下面是当前对话历史中较早的工具结果清单（每行一条，带序号）。请判断哪些行对完成用户当前任务已经无用（例如：已被更新的读取取代、与任务无关、内容已在后续步骤中消化）。只输出一个 JSON 数组，元素为可焚化行的序号，如 [1,3]，没有可焚化的输出 []。不要输出其他内容。' },
+        { role: 'user', content: '工具结果清单：\n' + table + '\n\n当前用户任务：' + conv.messages.filter(function (m) { return m.role === 'user'; }).slice(-2).map(function (m) { return (m.content || '').slice(0, 200); }).join(' / ') }
+      ], cfg).then(function (ans) {
+        var ids = [];
+        try {
+          var m3 = String(ans).match(/\[[\s\S]*?\]/);
+          ids = m3 ? JSON.parse(m3[0]) : [];
+        } catch (e) {}
+        var burned = autoBurn;
+        ids.forEach(function (n) {
+          var idx = Number(n) - 1;
+          if (idx >= 0 && idx < rest.length && !rest[idx].tombstone) {
+            burnMessage(conv, rest[idx], '模型判定：对当前任务已无用'); burned++;
+          }
+        });
+        persist(); renderMessages();
+        if (burned) toastMsg('焚化完成：' + burned + ' 条记忆（可凭召回ID还原）');
+        return burned > 0;
+      });
+    }
+
+    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话 */
+    function prepareContext(conv, cfg) {
+      var est = estimateConvTk(conv, cfg);
+      if (est <= COMPACT_AT) return Promise.resolve();
+      var chain = Promise.resolve();
+      if (cfg.cremator) chain = chain.then(function () { return cremate(conv, cfg); });
+      if (cfg.autoCompact !== false) chain = chain.then(function () { return compactContext(conv, cfg); });
+      return chain.catch(function () { /* 管理失败不影响正常对话 */ });
+    }
+
+    function pushMessage(conv, m) {
+      conv.messages.push(m);
+      conv.updatedAt = Date.now();
+      persist();
+      renderMessages();
+    }
+
+    function doSend() {
+      var text = input.value.trim();
+      if (!text || (W.AIAssistant && W.AIAssistant._typing)) return;
+      input.value = '';
+      var conv = currentConv();
+      if (!conv.messages.length) conv.title = makeTitle(text);
+      var cfg = getConfig();
+      saveConfig(cfg);
+      pushMessage(conv, { role: 'user', content: text });
+      renderConvList();
+      setTyping(true);
+
+      if (!cfg.apiKey) {
+        setTyping(false);
+        pushMessage(conv, { role: 'assistant', content: '请先在设置中填写 API Key 与 baseURL。' });
+        openSettings();
+        return;
+      }
+
+      runRound(conv, cfg, 0);
+    }
+
+    /* 清除会话的续接标记（AI 产出最终回答后调用） */
+    function clearResumeMarks(conv) {
+      var changed = false;
+      conv.messages.forEach(function (m) {
+        if (m.awaitingResume) { delete m.awaitingResume; changed = true; }
+      });
+      var mark = Store.get('resume', null);
+      if (mark && mark.convId === conv.id) Store.set('resume', null);
+      if (changed) persist();
+    }
+
+    /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
+    function runRound(conv, cfg, startRounds) {
+      var rounds = startRounds || 0, MAX = 30;
+      function round() {
+        if (rounds >= MAX) {
+          setTyping(false);
+          pushMessage(conv, { role: 'assistant', content: '（已达到工具调用次数上限）' });
+          clearResumeMarks(conv);
+          return;
+        }
+        // 发送前上下文管理：记忆焚化（若开启）→ 上下文压缩（若开启）
+        prepareContext(conv, cfg).then(function () {
+          roundInner();
+        });
+      }
+      function roundInner() {
+        var built = buildMessages(conv, cfg);
+        var payload = {
+          model: cfg.model,
+          messages: built.messages,
+          tools: cfg.cremator ? TOOLS.concat([NECRO_TOOL]) : TOOLS,
+          tool_choice: 'auto',
+          stream: !!cfg.useStream
+        };
+        if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || 'medium';
+        updateCtxDisplay(built.tokens);
+
+        var placeholder = { role: 'assistant', content: '', tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: '' };
+        conv.messages.push(placeholder);
+        persist(); renderMessages();
+
+        streamChat(payload, cfg,
+          function (partial) { placeholder.content = partial; renderMessages(); },
+          function (r) { placeholder.reasoning = r; renderMessages(); }
+        ).then(function (res) {
+          placeholder.content = res.content || placeholder.content;
+          placeholder.reasoning = res.reasoning || placeholder.reasoning;
+          placeholder.thinking = false; // 思考完成 → 显示「已思考」
+          if (res.toolCalls && res.toolCalls.length) {
+            rounds++;
+            // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id
+            placeholder.apiToolCalls = res.toolCalls;
+            // 导航类工具（跳转 / 模拟点击）可能导致换页：持久化标记以便新页面续接
+            var hasNavTool = res.toolCalls.some(function (tc) {
+              var n = tc.function && tc.function.name;
+              return n === 'navigate' || n === 'click_element';
+            });
+            if (hasNavTool) {
+              placeholder.awaitingResume = true;
+              Store.set('resume', {
+                convId: conv.id,
+                panelOpen: !panel.classList.contains('hidden'),
+                rounds: rounds,
+                ts: Date.now()
+              });
+              persist();
+            }
+            var chain = Promise.resolve();
+            res.toolCalls.forEach(function (tc) {
+              chain = chain.then(function () {
+                var args = {};
+                try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
+                toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
+                return executeTool(tc.function.name, args).then(function (result) {
+                  conv.messages.push({ role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result });
+                  placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
+                  persist(); renderMessages();
+                });
+              });
+            });
+            chain.then(function () {
+              if (hasNavTool) {
+                // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管
+                setTimeout(function () { round(); }, 1200);
+              } else {
+                round();
+              }
+            }).catch(function (e) {
+              setTyping(false);
+              placeholder.content += '\n\n工具执行出错：' + e.message;
+              clearResumeMarks(conv);
+              persist(); renderMessages();
+            });
+          } else {
+            // 最终回答：清除续接标记
+            clearResumeMarks(conv);
+            setTyping(false);
+            persist(); renderMessages();
+          }
+        }).catch(function (e) {
+          setTyping(false);
+          placeholder.thinking = false;
+          placeholder.content = '请求失败：' + e.message;
+          clearResumeMarks(conv);
+          persist(); renderMessages();
+        });
+      }
+      round();
+    }
+
+    /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */
+    function tryResume() {
+      var mark = Store.get('resume', null);
+      if (!mark || !mark.convId || !mark.ts) return false;
+      // 过期标记（超过 10 分钟）直接丢弃，避免陈旧续接
+      if (Date.now() - mark.ts > 10 * 60 * 1000) { Store.set('resume', null); return false; }
+      var conv = null;
+      for (var i = 0; i < conversations.length; i++) {
+        if (conversations[i].id === mark.convId) { conv = conversations[i]; break; }
+      }
+      if (!conv) { Store.set('resume', null); return false; }
+      var hasPending = conv.messages.some(function (m) {
+        return m.role === 'assistant' && m.awaitingResume;
+      });
+      if (!hasPending) { Store.set('resume', null); return false; }
+
+      // 恢复面板展开状态（跳转前是展开的，就重新展开）
+      if (mark.panelOpen && panel.classList.contains('hidden')) openPanel();
+      // 标记已消费，立即清除；续接由本页接管
+      Store.set('resume', null);
+      conv.messages.forEach(function (m) { if (m.awaitingResume) delete m.awaitingResume; });
+      persist();
+
+      var cfg = getConfig();
+      if (!cfg.apiKey) { toastMsg('续接暂停：请先在设置中填写 API Key'); renderMessages(); return false; }
+      setTyping(true);
+      toastMsg('已恢复页面，AI 继续回答…');
+      renderMessages();
+      // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页
+      // 继承上一页的轮次计数，保证多次跳转时上限保护跨页生效
+      runRound(conv, cfg, mark.rounds || 0);
+      return true;
+    }
+
+    function makeTitle(text) {
+      var t = (text || '').replace(/\s+/g, ' ').trim();
+      return t.length > 16 ? t.slice(0, 16) + '…' : (t || '新对话');
+    }
+
+    /* ============ 设置 ============ */
+    var pendingCfg = null;
+    function renderPresetOptions(sel, val) {
+      sel.innerHTML = PRESETS.map(function (p) {
+        return '<option value="' + p.id + '"' + (p.id === val ? ' selected' : '') + '>' + p.name + '</option>';
+      }).join('');
+    }
+    function renderModelChips(models) {
+      $('#s-models').innerHTML = models.map(function (m, i) {
+        return '<span class="aa-chip">' + esc(m) + '<span class="x" data-rm="' + i + '">✕</span></span>';
+      }).join('') || '<span style="font-size:12px;color:#9ca3af">暂无模型，请添加或拉取</span>';
+    }
+    function renderThemes() {
+      var host = $('#s-themes');
+      host.innerHTML = Object.keys(THEMES).map(function (key) {
+        var t = THEMES[key];
+        var active = key === pendingCfg.theme;
+        return '<div class="aa-theme-dot' + (active ? ' active' : '') + '" data-theme="' + key + '" title="' + t.name + '"' +
+          ' style="background:linear-gradient(135deg,' + t.c1 + ',' + t.c2 + ')"></div>';
+      }).join('');
+    }
+    function openSettings() {
+      pendingCfg = getConfig();
+      renderThemes();
+      renderPresetOptions($('#s-preset'), pendingCfg.preset);
+      $('#s-base').value = pendingCfg.baseURL;
+      $('#s-key').value = pendingCfg.apiKey;
+      $('#s-model').value = pendingCfg.model;
+      $('#s-exa').value = pendingCfg.exaKey;
+      $('#s-search').value = pendingCfg.searchProvider || 'exa-free';
+      renderModelChips(pendingCfg.models || []);
+      $('#s-inject').className = 'aa-toggle' + (pendingCfg.injectPage ? ' on' : '');
+      $('#s-stream').className = 'aa-toggle' + (pendingCfg.useStream ? ' on' : '');
+      $('#s-compact').className = 'aa-toggle' + (pendingCfg.autoCompact !== false ? ' on' : '');
+      $('#s-cremator').className = 'aa-toggle' + (pendingCfg.cremator ? ' on' : '');
+      setmask.classList.add('open');
+    }
+    function closeSettings() { setmask.classList.remove('open'); }
+    function saveSettings() {
+      var cfg = {
+        preset: $('#s-preset').value,
+        baseURL: $('#s-base').value.trim() || DEFAULT_CONFIG.baseURL,
+        apiKey: $('#s-key').value.trim(),
+        model: $('#s-model').value.trim() || DEFAULT_CONFIG.model,
+        models: pendingCfg.models || [],
+        thinking: pendingCfg.thinking,
+        thinkDepth: pendingCfg.thinkDepth || 'medium',
+        injectPage: $('#s-inject').classList.contains('on'),
+        searchProvider: $('#s-search').value,
+        exaKey: $('#s-exa').value.trim(),
+        useStream: $('#s-stream').classList.contains('on'),
+        autoCompact: $('#s-compact').classList.contains('on'),
+        cremator: $('#s-cremator').classList.contains('on'),
+        theme: pendingCfg.theme || 'teyvat'
+      };
+      if (!cfg.models.length) cfg.models = [cfg.model];
+      if (cfg.models.indexOf(cfg.model) === -1) cfg.models.unshift(cfg.model);
+      saveConfig(cfg);
+      applyTheme();
+      closeSettings(); refreshControls(); toastMsg('设置已保存');
+    }
+
+    $('#s-themes').addEventListener('click', function (e) {
+      var dot = e.target.closest('[data-theme]');
+      if (!dot) return;
+      pendingCfg.theme = dot.getAttribute('data-theme');
+      Array.prototype.forEach.call($('#s-themes').children, function (c) { c.classList.remove('active'); });
+      dot.classList.add('active');
+      var cfg = getConfig(); cfg.theme = pendingCfg.theme; saveConfig(cfg); applyTheme();
+    });
+    $('#s-preset').addEventListener('change', function () {
+      var v = this.value;
+      var p = PRESETS.filter(function (x) { return x.id === v; })[0];
+      if (p && p.id !== 'custom') {
+        $('#s-base').value = p.baseURL;
+        if (p.models && p.models.length) { pendingCfg.models = p.models.slice(); renderModelChips(pendingCfg.models); $('#s-model').value = p.models[0]; }
+      }
+    });
+    $('#s-addmodel').addEventListener('click', function () {
+      var v = $('#s-newmodel').value.trim();
+      if (!v) return;
+      if (!pendingCfg.models) pendingCfg.models = [];
+      if (pendingCfg.models.indexOf(v) === -1) pendingCfg.models.push(v);
+      $('#s-newmodel').value = '';
+      renderModelChips(pendingCfg.models);
+    });
+    $('#s-models').addEventListener('click', function (e) {
+      var rm = e.target.getAttribute('data-rm');
+      if (rm != null) { pendingCfg.models.splice(+rm, 1); renderModelChips(pendingCfg.models); }
+    });
+    $('#s-fetchmodels').addEventListener('click', function () {
+      var base = $('#s-base').value.trim(), key = $('#s-key').value.trim();
+      if (!base || !key) { toastMsg('请先填写 baseURL 与 API Key'); return; }
+      toastMsg('正在拉取模型…');
+      httpRequest({ method: 'GET', url: normalizeBase(base) + '/models', headers: { 'Authorization': 'Bearer ' + key } })
+        .then(function (r) {
+          var d = JSON.parse(r.text);
+          var ids = (d.data || []).map(function (m) { return m.id; }).filter(Boolean);
+          if (!ids.length) throw new Error('未返回模型');
+          pendingCfg.models = ids; renderModelChips(ids); $('#s-model').value = ids[0];
+          toastMsg('拉取到 ' + ids.length + ' 个模型');
+        }).catch(function (e) { toastMsg('拉取失败：' + e.message); });
+    });
+    $('#s-inject').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-stream').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-compact').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-cremator').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-resetpos').addEventListener('click', function () { resetPos(); toastMsg('悬浮球位置已重置'); });
+
+    /* ============ 其余事件 ============ */
+    $('#aa-close').addEventListener('click', closePanel);
+    $('#aa-menu').addEventListener('click', function () { drawer.classList.add('open'); renderConvList(); });
+    $('#aa-mask').addEventListener('click', function () { drawer.classList.remove('open'); });
+    $('#aa-setting').addEventListener('click', openSettings);
+    $('#s-cancel').addEventListener('click', closeSettings);
+    $('#s-save').addEventListener('click', saveSettings);
+    sendBtn.addEventListener('click', doSend);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+    thinkBtn.addEventListener('click', function () { var cfg = getConfig(); cfg.thinking = !cfg.thinking; saveConfig(cfg); refreshControls(); });
+    depthSel.addEventListener('change', function () { var cfg = getConfig(); cfg.thinkDepth = this.value; saveConfig(cfg); });
+    modelBtn.addEventListener('click', toggleModelMenu);
+    modelMenu.addEventListener('click', function (e) {
+      var opt = e.target.closest('[data-model]');
+      if (!opt) return;
+      e.stopPropagation();
+      var cfg = getConfig();
+      cfg.model = opt.getAttribute('data-model');
+      saveConfig(cfg);
+      closeModelMenu();
+      refreshControls();
+      toastMsg('已切换模型：' + cfg.model);
+    });
+    document.addEventListener('click', function (e) {
+      if (!modelBox.contains(e.target)) closeModelMenu();
+    });
+    $('#aa-new').addEventListener('click', function () {
+      var c = newConversation();
+      conversations.unshift(c); currentId = c.id; persist();
+      renderMessages(); renderConvList(); drawer.classList.remove('open');
+      toastMsg('已创建新对话');
+    });
+    convlist.addEventListener('click', function (e) {
+      var del = e.target.closest('[data-del]');
+      if (del) {
+        e.stopPropagation();
+        var id = del.getAttribute('data-del');
+        conversations = conversations.filter(function (c) { return c.id !== id; });
+        if (!conversations.length) conversations = [newConversation()];
+        if (currentId === id) currentId = conversations[0].id;
+        persist(); renderConvList(); renderMessages(); return;
+      }
+      var item = e.target.closest('.aa-conv');
+      if (item) { currentId = item.getAttribute('data-id'); persist(); renderMessages(); renderConvList(); drawer.classList.remove('open'); }
+    });
+
+    /* ============ 对外接口 ============ */
+    W.AIAssistant = {
+      open: openPanel, close: closePanel, openSettings: openSettings,
+      send: function (t) { input.value = t; doSend(); },
+      getState: function () { return { conversations: conversations, currentId: currentId, config: getConfig() }; },
+      seedDemo: function () { seedDemo(); },
+      resume: tryResume,
+      _typing: false
+    };
+    // 页面加载后自动检测续接标记（AI 跳转 / 点击换页场景）
+    tryResume();
+  }
+
+  /* ============ 演示数据（仅预览） ============ */
+  function seedDemo() {
+    Store.set('pos', '');
+    Store.set('resume', null);
+    saveConfig({
+      preset: 'deepseek', baseURL: 'https://api.deepseek.com', apiKey: 'sk-demo••••••••••••',
+      model: 'deepseek-reasoner', models: ['deepseek-reasoner', 'deepseek-chat', 'qwen-plus'],
+      thinking: true, thinkDepth: 'high', injectPage: false, searchProvider: 'exa-free', exaKey: '', useStream: true, theme: 'teyvat', autoCompact: true, cremator: false
+    });
+    conversations = [
+      { id: 'demo1', title: '网页总结 + 公式', createdAt: Date.now() - 3600000, updatedAt: Date.now() - 3500000, messages: [
+        { role: 'user', content: '总结这个网页，并用公式说明它的核心算法复杂度 $O(n\\log n)$' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '用户想让我总结网页内容并解释算法复杂度。我需要先调用 read_page 工具读取当前页面正文，提取关键点（Via 安装脚本、GM_setValue 持久化、工具注入），然后用 LaTeX 写出复杂度递推式。',
+          tools: [ { name: 'read_page', content: JSON.stringify({ success: true, title: '2026 移动端浏览器脚本开发指南', url: 'https://example.com/guide', content: '本文介绍了在移动端 Via 浏览器中使用用户脚本的方法……', truncated: false }, null, 2) } ],
+          content: '已读取当前网页，核心内容如下：\n\n### 一、Via 中运行脚本\n移动端 Via 浏览器可加载油猴脚本实现页面增强。\n\n### 二、关键能力\n- 使用 `GM_setValue` 做**跨页面持久化**\n- 工具注入：读网页、点击、跳转、搜索\n\n排序算法的复杂度为 $O(n\\log n)$，其递推式：\n\n$$T(n) = 2T(n/2) + O(n)$$\n\n需要我展开讲解吗？' }
+      ] },
+      { id: 'demo2', title: 'Exa 免费搜索', createdAt: Date.now() - 7200000, updatedAt: Date.now() - 7100000, messages: [
+        { role: 'user', content: '用 Exa 免费搜索油猴脚本教程' },
+        { role: 'assistant', think: true, thinking: true, thinkDepth: 'medium',
+          reasoning: '用户要找油猴脚本教程，我应该调用联网搜索工具。当前配置为 Exa 免费无密钥模式，先搜索「油猴脚本 教程」，再整理出最相关的结果。',
+          tools: [ { name: 'web_search', content: JSON.stringify({ success: true, provider: 'Exa（免费无密钥）', results: 'Title: via浏览器怎么装油猴\nURL: https://www.bilibili.com/read/cv15087166/\nHighlights: 介绍 Via 安装油猴脚本的方法…' }, null, 2) } ],
+          content: '正在搜索并整理结果…' }
+      ] },
+      { id: 'demo4', title: '跨页续接 · 跳转后继续', createdAt: Date.now() - 1800000, updatedAt: Date.now() - 1700000, messages: [
+        { role: 'user', content: '打开 Via 教程的下一页，然后总结新页面讲了什么' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '用户希望我跳转到下一页并继续总结。我先调用 navigate 工具打开新页面；工具执行后页面会刷新，我已持久化标记悬浮球展开状态与会话上下文，新页面会自动恢复并让我接着回答。到达新页面后我读取了正文，整理出下面的要点。',
+          tools: [ { name: 'navigate', content: JSON.stringify({ success: true, url: 'https://example.com/guide?page=2', resumed: true }, null, 2) } ],
+          content: '### 新页面要点\n- 介绍 Via 的多标签与脚本管理\n- 演示 `GM_setValue` 在换页后的状态恢复' }
+      ] },
+      { id: 'demo5', title: '上下文管理 · 压缩与焚化', createdAt: Date.now() - 900000, updatedAt: Date.now() - 800000, crematorium: [
+        { recallId: 'mem-d7f2a1', name: 'web_search', content: '{"success":false,"error":"无结果"}', ts: Date.now() - 600000 },
+        { recallId: 'mem-3e9b04', name: 'read_page', content: '{"success":true,"title":"早期重复读取","content":"…"}', ts: Date.now() - 500000 }
+      ], messages: [
+        { role: 'summary', text: '【压缩摘要】用户要求调研某主题并输出报告。此前已完成：搜索（一次无结果已焚化）、读取 3 个页面（其中 1 个重复读取已焚化），关键信息已提取完毕。待办：输出最终报告。', ts: Date.now() - 400000, count: 14 },
+        { role: 'user', content: '基于刚才的调研继续，输出最终结论' },
+        { role: 'assistant', think: true, thinking: false, thinkDepth: 'high',
+          reasoning: '旧消息已压缩成摘要卡，无用的工具结果（重复读取、失败搜索）被记忆焚化工烧掉并留下墓碑，需要时可用 necromancy 凭召回 ID 取回。现在基于摘要与剩余记忆直接输出结论。',
+          tools: [
+            { name: 'read_page', content: JSON.stringify({ success: true, title: '核心资料页', content: '本页保留的关键内容：结论所需的三组数据与来源链接。' }, null, 2) },
+            { name: 'web_search', content: JSON.stringify({ tombstone: true, recallId: 'mem-d7f2a1', tool: 'web_search', reason: '失败结果（负面事实已留档）', chars: 34 } ) },
+            { name: 'read_page', content: JSON.stringify({ tombstone: true, recallId: 'mem-3e9b04', tool: 'read_page', reason: '与此前结果完全重复', chars: 12080 } ) }
+          ],
+          content: '### 最终结论\n调研完成。**上下文管理已生效**：\n- 旧消息压缩为上方摘要卡，token 占用大幅下降\n- 无用工具结果已焚化，墓碑可凭召回 ID 还原\n- 保留的核心记忆见下方工具卡片' }
+      ] },
+      { id: 'demo3', title: '新对话', createdAt: Date.now() - 86400000, updatedAt: Date.now() - 86400000, messages: [] }
+    ];
+    currentId = 'demo1';
+    persist();
+  }
+
+  /* ============ 初始化 ============ */
+  injectStyle();
+  buildUI();
+  applyTheme();
+})();
