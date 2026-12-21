@@ -387,6 +387,17 @@
 
   var TOOL_LABEL = { read_page: '网页读取', click_element: '模拟点击', navigate: '网页跳转', web_search: '联网搜索' };
 
+  /* 当前页面内容快照：跳转/点击换页前固化到工具结果，否则旧页内容换页即失（网页注入只存在于当次请求） */
+  function pageSnapshot(maxChars) {
+    try {
+      var cfg = getConfig();
+      if (!cfg.injectPage) return undefined;
+      var text = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
+      if (!text) return undefined;
+      return { title: document.title, fromUrl: location.href, content: text.slice(0, maxChars || 6000) };
+    } catch (e) { return undefined; }
+  }
+
   function executeTool(name, args) {
     args = args || {};
     try {
@@ -411,13 +422,18 @@
         }
         if (!el) return Promise.resolve(JSON.stringify({ success: false, error: '未找到匹配元素' }));
         try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
-        el.click();
-        return Promise.resolve(JSON.stringify({ success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120) }));
+        var clickSnap = pageSnapshot(6000);
+        var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120) };
+        if (clickSnap) { clickRes.pageSnapshot = clickSnap; clickRes.note = '点击可能导致换页，已附当前页内容快照'; }
+        return Promise.resolve(JSON.stringify(clickRes));
       }
       if (name === 'navigate') {
         if (!args.url || !/^https?:\/\//i.test(args.url)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
         setTimeout(function () { location.href = args.url; }, 300);
-        return Promise.resolve(JSON.stringify({ success: true, url: args.url, note: '即将跳转' }));
+        var navRes = { success: true, url: args.url, note: '即将跳转' };
+        var navSnap = pageSnapshot(6000);
+        if (navSnap) navRes.pageSnapshot = navSnap;
+        return Promise.resolve(JSON.stringify(navRes));
       }
       if (name === 'web_search') return webSearch(args.query, args.numResults);
       return Promise.resolve(JSON.stringify({ success: false, error: '未知工具：' + name }));
@@ -507,6 +523,8 @@
     '#aa-head{height:54px;min-height:54px;display:flex;align-items:center;gap:6px;padding:0 10px;' +
       'background:rgba(255,255,255,.45);border-bottom:1px solid rgba(255,255,255,.6);color:#374151;}' +
     '#aa-head .aa-title{font-size:16px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '#aa-ctx{font-size:10px;color:#6b7280;background:rgba(var(--aa-c1-rgb),.08);border:1px solid rgba(var(--aa-c1-rgb),.18);padding:2px 7px;border-radius:999px;white-space:nowrap;flex-shrink:0;}' +
+    '#aa-ctx:empty{display:none;}' +
     '.aa-ib{width:34px;height:34px;border:0;background:transparent;color:#4b5563;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;}' +
     '.aa-ib:active{background:rgba(var(--aa-c1-rgb),.12);}.aa-ib svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
     '#aa-msgs{flex:1;overflow-y:auto;padding:14px 12px;background:rgba(248,250,252,.35);-webkit-overflow-scrolling:touch;}' +
@@ -613,6 +631,7 @@
           '<div id="aa-head">' +
             '<button class="aa-ib" id="aa-menu">' + ICON_MENU + '</button>' +
             '<div class="aa-title">AI 助手</div>' +
+            '<span id="aa-ctx" title="本次请求的上下文用量（估算）"></span>' +
             '<button class="aa-ib" id="aa-setting">' + ICON_GEAR + '</button>' +
             '<button class="aa-ib" id="aa-close">' + ICON_CLOSE + '</button>' +
           '</div>' +
@@ -671,6 +690,13 @@
     var setmask = $('#aa-setmask'), toast = $('#aa-toast');
     var modelBox = $('#aa-modelbox'), modelBtn = $('#aa-modelbtn'), modelMenu = $('#aa-modelmenu'), modelName = $('#aa-mname');
     var depthSel = $('#aa-depth'), thinkBtn = $('#aa-think');
+
+    /* 顶栏显示本次请求上下文 token 用量（估算） */
+    function updateCtxDisplay(tokens) {
+      var el = $('#aa-ctx');
+      if (!el || !tokens) return;
+      el.textContent = tokens >= 1000 ? '≈' + (tokens / 1000).toFixed(1) + 'k tk' : '≈' + tokens + ' tk';
+    }
 
     function toastMsg(t) {
       toast.textContent = t; toast.classList.add('show');
@@ -869,16 +895,22 @@
       renderMessages();
     }
 
+    /* 粗估 token 数：中英混合按 字符数/1.8 估算 */
+    function estimateTk(s) { return Math.ceil((s || '').length / 1.8); }
+
     function buildMessages(conv, cfg) {
       var pageInfo = '';
       if (cfg.injectPage) {
-        var text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 12000);
-        pageInfo = '\n\n【当前网页内容（自动注入）】\n标题：' + document.title + '\n网址：' + location.href + '\n正文：' + text;
+        var text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 4000);
+        pageInfo = '\n\n【当前网页内容（自动注入·摘要）】\n标题：' + document.title + '\n网址：' + location.href + '\n正文：' + text +
+                   '\n（注入仅为摘要。需要完整内容请调用 read_page，其结果会完整保留在对话历史中）';
       }
       var out = [{
         role: 'system',
         content: '你是一个运行在用户浏览器中的 AI 助手，默认用中文简洁清晰地回答，支持 Markdown 与 LaTeX 公式。' +
                  '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
+                 '重要：你拥有完整的对话历史。换页续接时直接基于历史继续任务，不要重复梳理或重新获取已获取过的内容。' +
+                 '当你跳转到新页面时，跳转前页面的内容快照会附在跳转工具的返回结果（pageSnapshot）里并永久保留；需要跨页面总结时，回顾历史中所有已访问页面的内容，不要遗漏任何一页。' +
                  '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title + pageInfo
       }];
       conv.messages.forEach(function (m) {
@@ -891,7 +923,25 @@
         }
         else if (m.role === 'tool') out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' });
       });
-      return out;
+
+      // —— 上下文预算管理：多次跳转后历史工具结果会快速膨胀，超预算时从最旧的开始截断 ——
+      var BUDGET = 24000, KEEP_TAIL = 6, total = 0;
+      var costs = out.map(function (m) { var c = estimateTk(JSON.stringify(m)); total += c; return c; });
+      if (total > BUDGET) {
+        for (var i = 1; i < out.length - KEEP_TAIL && total > BUDGET; i++) {
+          var m2 = out[i];
+          if (m2.role === 'tool' && m2.content && m2.content.length > 2000) {
+            total -= costs[i];
+            m2.content = m2.content.slice(0, 1500) + '\n…（早期工具结果已截断以控制上下文长度）';
+            costs[i] = estimateTk(m2.content); total += costs[i];
+          } else if (m2.role === 'assistant' && !m2.tool_calls && m2.content && m2.content.length > 2000) {
+            total -= costs[i];
+            m2.content = m2.content.slice(0, 1500) + '\n…（早期回答已截断）';
+            costs[i] = estimateTk(m2.content); total += costs[i];
+          }
+        }
+      }
+      return { messages: out, tokens: total };
     }
 
     function pushMessage(conv, m) {
@@ -944,14 +994,16 @@
           clearResumeMarks(conv);
           return;
         }
+        var built = buildMessages(conv, cfg);
         var payload = {
           model: cfg.model,
-          messages: buildMessages(conv, cfg),
+          messages: built.messages,
           tools: TOOLS,
           tool_choice: 'auto',
           stream: !!cfg.useStream
         };
         if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || 'medium';
+        updateCtxDisplay(built.tokens);
 
         var placeholder = { role: 'assistant', content: '', tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: '' };
         conv.messages.push(placeholder);
