@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.2
+// @version      2.5.3
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -30,6 +30,7 @@
  * - v2.5.0：read_page 递归覆盖 Shadow DOM / 同源 iframe（修复 MSN 新闻读不出）；click_element 修复 target=_blank 新标签页不续接（Bing 搜索结果点不动）；新增 fetch_page / type_input / screenshot_page（长截图自动隐藏弹窗）；网页搜索可关闭；设置拆分为基础/模型服务/搜索服务/上下文管理四板块
  * - v2.5.1：工具失败由「强制移除 tools 硬熔断」改为「系统提示词软引导」——告知 AI 调用失败可能是正常现象，如实告诉用户即可，无需反复调用方法，不剥夺工具调用权
  * - v2.5.2：长截图改为多模态图片返回给 AI 查看（压缩 JPEG data URL 附在 tool 消息的 content 数组，模型可直接观察页面视觉排版）；UI 展开显示缩略图，token 估算排除 base64
+ * - v2.5.3：截图删除 HTML 注释节点修复 wiki.biligame.com 等含 "--" 注释页的 SVG 解析失败，改为分段截图保持原宽可读；截图 base64 不落盘避免撑爆存储致插件不加载；resume 标记记录 fromUrl + pagehide/pageshow 守卫，修复手动返回原页再跳一次
  */
 (function () {
   'use strict';
@@ -160,7 +161,22 @@
     if (!Array.isArray(list) || !list.length) { list = [newConversation()]; Store.set('conversations', list); }
     return list;
   }
-  function saveConversations(list) { Store.set('conversations', list); }
+  /* 持久化时剥离截图 base64：图片只作为当轮多模态内容留在内存，不写入 GM/localStorage，
+     否则几张长截图的 base64 会撑爆存储配额，导致后续页面脚本读取/写入异常甚至不加载。 */
+  function stripImages(list) {
+    return list.map(function (c) {
+      return {
+        id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
+        crematorium: c.crematorium,
+        messages: (c.messages || []).map(function (m) {
+          var o = {};
+          for (var k in m) if (k !== 'image' && k !== 'images') o[k] = m[k];
+          return o;
+        })
+      };
+    });
+  }
+  function saveConversations(list) { Store.set('conversations', stripImages(list)); }
 
   var conversations = getConversations();
   var currentId = Store.get('currentId', conversations[0].id);
@@ -170,6 +186,21 @@
     return conversations[0];
   }
   function persist() { saveConversations(conversations); Store.set('currentId', currentId); }
+
+  /* 页面实例守卫：pagehide（含进入 bfcache）后本页所有挂起的跳转/续接定时器一律作废，
+     避免用户手动返回原页时，旧页残留的 setTimeout 重放导致「再跳一次」循环。 */
+  var LEAVING = false;
+  W.addEventListener('pagehide', function () { LEAVING = true; });
+  W.addEventListener('pageshow', function (e) {
+    if (e.persisted) {
+      // 从 bfcache 恢复（多为浏览器后退）：本页重新可用，但用户主动离开过，
+      // 视为放弃自动续接任务，清除标记，避免旧上下文「再跳一次」。
+      LEAVING = false;
+      try { GM_setValue(NS + 'resume', null); } catch (err) {}
+      try { W.localStorage.setItem(NS + 'resume', 'null'); } catch (err) {}
+      GEN.aborted = true; // 中止离开前可能仍在进行的生成/工具循环
+    }
+  });
 
   /* ============ 网络请求 ============ */
   /* 全局生成状态：停止输出用（aborted 标志 + 当前请求的 AbortController） */
@@ -585,10 +616,29 @@
         for (var j = 0; j < styled.length; j++) {
           try { styled[j].removeAttribute('style'); } catch (e) {}
         }
+        // 关键：删除全部 HTML 注释节点。注释里若含 "--"（如 <!-- xxx -- yyy -->），
+        // XMLSerializer 输出后不是合法 XML，SVG foreignObject 会直接解析失败（img.onerror）。
+        // 典型触发页面：wiki.biligame.com 等含大量分隔注释的站点。
+        try {
+          var tw = document.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
+          var comments = [];
+          while (tw.nextNode()) comments.push(tw.currentNode);
+          for (var ci = 0; ci < comments.length; ci++) {
+            try { if (comments[ci].parentNode) comments[ci].parentNode.removeChild(comments[ci]); } catch (e) {}
+          }
+        } catch (e) {}
         var st = document.createElement('style'); st.textContent = css;
         clone.insertBefore(st, clone.firstChild);
         clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
         var xhtml = new XMLSerializer().serializeToString(clone);
+        // 兜底校验：若序列化结果仍非合法 XML，降级去掉 <style> 再试，避免整张截图失败
+        try {
+          var parsed = new DOMParser().parseFromString(xhtml, 'application/xml');
+          if (parsed.querySelector('parsererror')) {
+            if (st.parentNode) st.parentNode.removeChild(st);
+            xhtml = new XMLSerializer().serializeToString(clone);
+          }
+        } catch (e) {}
         var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
           '<foreignObject width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
         var svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
@@ -600,24 +650,30 @@
             var ctx = canvas.getContext('2d');
             ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
             ctx.drawImage(img, 0, 0, w, h);
-            // 限制最大边长与体积，避免 base64 过大撑爆多模态请求与本地存储；逐级降质直到可接受
-            var MAX_EDGE = 4096, MAX_B64 = 1400000; // ~1.05MB 图片
-            var scale = Math.min(1, MAX_EDGE / Math.max(w, h));
-            var tw = Math.round(w * scale), th = Math.round(h * scale);
-            var outCanvas = document.createElement('canvas');
-            outCanvas.width = tw; outCanvas.height = th;
-            outCanvas.getContext('2d').drawImage(canvas, 0, 0, tw, th);
-            var q = 0.78, dataUrl = '';
-            while (q >= 0.35) {
-              dataUrl = outCanvas.toDataURL('image/jpeg', q);
-              if (dataUrl.length <= MAX_B64) break;
-              q -= 0.13;
+            // 分段截图：保持原始宽度（文字清晰可读），按高度切为若干段，每段独立压缩；
+            // 避免把超长页整体等比缩小导致宽度只剩几十像素、AI 看不清字。
+            var SEG_H = 2200, MAX_SEG = 6, MAX_B64 = 900000;
+            var segCount = Math.min(MAX_SEG, Math.max(1, Math.ceil(h / SEG_H)));
+            var segH = Math.ceil(h / segCount);
+            var images = [];
+            for (var s = 0; s < segCount; s++) {
+              var sy = s * segH, sh = Math.min(segH, h - sy);
+              var sc = document.createElement('canvas');
+              sc.width = w; sc.height = sh;
+              sc.getContext('2d').drawImage(canvas, 0, sy, w, sh, 0, 0, w, sh);
+              var q = 0.74, d = '';
+              while (q >= 0.35) {
+                d = sc.toDataURL('image/jpeg', q);
+                if (d.length <= MAX_B64) break;
+                q -= 0.13;
+              }
+              images.push(d);
             }
             restore();
             resolve(JSON.stringify({
-              success: true, image: dataUrl, mime: 'image/jpeg', width: tw, height: th,
-              title: document.title, url: location.href,
-              note: '已生成整页长截图（已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）。图片随本工具结果作为多模态内容提供给 AI 查看。'
+              success: true, image: images[0], images: images, mime: 'image/jpeg', width: w, height: h,
+              segments: images.length, title: document.title, url: location.href,
+              note: '已生成整页长截图并分为 ' + images.length + ' 段（已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）。全部图片随本工具结果作为多模态内容提供给 AI 查看。'
             }));
           } catch (e2) {
             restore();
@@ -741,6 +797,7 @@
         if (aHref) {
           var goUrl = fixUrl(aHref);
           setTimeout(function () {
+            if (LEAVING) return;
             try {
               if (location.href === aHref || location.href === goUrl) location.href = goUrl;
             } catch (e) {}
@@ -755,7 +812,7 @@
         var rawUrl = String(args.url || '');
         var navUrl = fixUrl(rawUrl);
         if (!/^https?:\/\//i.test(navUrl)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
-        setTimeout(function () { location.href = navUrl; }, 300);
+        setTimeout(function () { if (!LEAVING) location.href = navUrl; }, 300);
         var navRes = { success: true, url: navUrl, note: '即将跳转' };
         if (navUrl !== rawUrl) { navRes.urlFixed = true; navRes.originalUrl = rawUrl; navRes.note = '网址含中文/空格，已自动编码后跳转'; }
         return Promise.resolve(JSON.stringify(navRes));
@@ -1285,7 +1342,12 @@
           parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
           // tool_call_id -> 截图 data URL 映射（图片只存一份在 tool 消息，UI 展开时取来显示缩略图）
           var shotMap = {};
-          conv.messages.forEach(function (m) { if (m.role === 'tool' && m.image && m.tool_call_id) shotMap[m.tool_call_id] = m.image; });
+          conv.messages.forEach(function (m) {
+            if (m.role === 'tool' && m.tool_call_id) {
+              var im = m.images ? m.images[0] : m.image;
+              if (im) shotMap[m.tool_call_id] = im;
+            }
+          });
           var toolHtml = '';
           if (tools.length) {
             var rows = tools.map(function (t) {
@@ -1384,10 +1446,10 @@
         }) : m[k];
         return estimateTk(JSON.stringify(c)) + 1200 * m.content.filter(function (p) { return p && p.type === 'image_url'; }).length;
       }
-      if (m.image) {
-        var c2 = {};
-        for (var k2 in m) if (k2 !== 'image') c2[k2] = m[k2];
-        return estimateTk(JSON.stringify(c2)) + 1200;
+      if (m.images || m.image) {
+        var c2 = {}, nImg = m.images ? m.images.length : 1;
+        for (var k2 in m) if (k2 !== 'image' && k2 !== 'images') c2[k2] = m[k2];
+        return estimateTk(JSON.stringify(c2)) + 1200 * nImg;
       }
       return estimateTk(JSON.stringify(m));
     }
@@ -1417,12 +1479,14 @@
         }
         else if (m.role === 'tool') {
           var tm = { role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' };
-          // 多模态：截图作为 image_url 附在 tool 消息 content 数组中，供支持视觉的模型直接查看
-          if (m.image) {
-            tm.content = [
-              { type: 'text', text: m.content || '' },
-              { type: 'image_url', image_url: { url: m.image } }
-            ];
+          // 多模态：分段截图作为多个 image_url 附在 tool 消息 content 数组中，供支持视觉的模型直接查看
+          var imgs = m.images || (m.image ? [m.image] : null);
+          if (imgs && imgs.length) {
+            var parts = [{ type: 'text', text: m.content || '' }];
+            for (var ii = 0; ii < imgs.length; ii++) {
+              parts.push({ type: 'image_url', image_url: { url: imgs[ii] } });
+            }
+            tm.content = parts;
           }
           out.push(tm);
         }
@@ -1533,7 +1597,7 @@
       conv.crematorium.push({ recallId: recallId, name: m.name, content: m.content, ts: Date.now() });
       m.content = JSON.stringify({ tombstone: true, recallId: recallId, tool: m.name, reason: reason, chars: (m.content || '').length });
       m.tombstone = true;
-      delete m.image; // 焚化时一并释放截图 base64，避免墓碑仍携带大图
+      delete m.image; delete m.images; // 焚化时一并释放截图 base64，避免墓碑仍携带大图
       // 同步更新所属 assistant 消息的 tools 显示副本，保持界面一致
       conv.messages.forEach(function (am) {
         if (am.role !== 'assistant' || !am.tools) return;
@@ -1735,10 +1799,24 @@
             });
             if (hasNavTool) {
               placeholder.awaitingResume = true;
+              // 记录本次导航期望到达的页面：新页 tryResume 校验是否真的到达目标页。
+              // 若用户手动返回原页（或去了别的页），标记即失效，避免再跳一次循环。
+              var expectUrl = '';
+              for (var ni = 0; ni < res.toolCalls.length; ni++) {
+                var nfn = res.toolCalls[ni].function;
+                if (nfn && (nfn.name === 'navigate' || nfn.name === 'click_element')) {
+                  var na = {};
+                  try { na = JSON.parse(nfn.arguments || '{}'); } catch (e) {}
+                  if (na.url) expectUrl = fixUrl(String(na.url));
+                  break;
+                }
+              }
               Store.set('resume', {
                 convId: conv.id,
                 panelOpen: !panel.classList.contains('hidden'),
                 rounds: rounds,
+                expectUrl: expectUrl,
+                fromUrl: location.href,
                 ts: Date.now()
               });
               persist();
@@ -1751,13 +1829,14 @@
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
                 return executeTool(tc.function.name, args).then(function (result) {
-                  // 长截图：把 base64 图片拆到独立 image 字段，content 只留纯文本，避免污染 UI / token 估算
-                  var imgData = null;
+                  // 长截图：把 base64 图片拆到独立 images 字段，content 只留纯文本，避免污染 UI / token 估算
+                  var imgData = null, imgList = null;
                   try {
                     var jo = JSON.parse(result);
-                    if (jo && jo.image) {
-                      imgData = jo.image;
-                      delete jo.image;
+                    if (jo && jo.images) {
+                      imgList = jo.images;
+                      imgData = jo.images[0];
+                      delete jo.images; delete jo.image;
                       jo.imageAttached = true;
                       result = JSON.stringify(jo);
                     }
@@ -1768,7 +1847,7 @@
                     }
                   } catch (e2) {}
                   var tm = { role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result };
-                  if (imgData) tm.image = imgData;
+                  if (imgList) tm.images = imgList;
                   conv.messages.push(tm);
                   // tools 显示副本不重复存 base64，UI 渲染截图缩略图时按 tool_call_id 从 tool 消息取
                   placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
@@ -1777,9 +1856,10 @@
               });
             });
             chain.then(function () {
+              if (LEAVING) return; // 页面已离开/进入 bfcache，禁止旧上下文继续调度
               if (hasNavTool) {
                 // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管
-                setTimeout(function () { round(); }, 1200);
+                setTimeout(function () { if (!LEAVING) round(); }, 1200);
               } else {
                 round();
               }
@@ -1808,6 +1888,13 @@
     }
 
     /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */
+    /* 规范化页面地址用于比较（忽略 hash 与末尾斜杠差异） */
+    function pageKey(u) {
+      try {
+        var a = document.createElement('a'); a.href = u;
+        return (a.host + a.pathname + a.search).replace(/\/+$/, '');
+      } catch (e) { return String(u || ''); }
+    }
     function tryResume() {
       var mark = Store.get('resume', null);
       if (!mark || !mark.convId || !mark.ts) return false;
@@ -1818,6 +1905,15 @@
         if (conversations[i].id === mark.convId) { conv = conversations[i]; break; }
       }
       if (!conv) { Store.set('resume', null); return false; }
+      // 关键：用户手动返回原页（或 bfcache 恢复旧页）时，当前页就是发起跳转的页面，
+      // 说明用户主动中断了自动跳转任务，必须清除标记且不续接，否则会「再跳一次」。
+      var curKey = pageKey(location.href);
+      if (mark.fromUrl && curKey === pageKey(mark.fromUrl)) {
+        Store.set('resume', null);
+        conv.messages.forEach(function (m) { if (m.awaitingResume) delete m.awaitingResume; });
+        persist();
+        return false;
+      }
       var hasPending = conv.messages.some(function (m) {
         return m.role === 'assistant' && m.awaitingResume;
       });
