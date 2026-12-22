@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.4.5
+// @version      2.5.0
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -27,6 +27,7 @@
  * - v2.4.3：内置 URL 转换器（AI 跳转含中文网址自动编码，不再手写错）；停止输出按钮（生成中发送键变停止键）；修复模拟点击从未真正触发点击事件的 bug
  * - v2.4.4：修复拖慢宿主网页加载的问题——KaTeX 改为按需懒加载 + 多 CDN 源回退 + 超时放弃，不再在页面加载阶段请求 jsdelivr（大陆访问挂起会推迟整页 load 事件）
  * - v2.4.5：自动注入网页内容改为「提问前 / 换页续接后先真实 tool call 一次 read_page」，结果落盘为标准对话历史；移除 pageSnapshot 避免覆盖注入内容
+ * - v2.5.0：read_page 递归覆盖 Shadow DOM / 同源 iframe（修复 MSN 新闻读不出）；click_element 修复 target=_blank 新标签页不续接（Bing 搜索结果点不动）；新增 fetch_page / type_input / screenshot_page（长截图自动隐藏弹窗）；网页搜索可关闭；工具连续失败熔断；设置拆分为基础/模型服务/搜索服务/上下文管理四板块
  */
 (function () {
   'use strict';
@@ -62,6 +63,7 @@
     searchProvider: 'exa-free',
     exaKey: '',
     useStream: true,
+    enableWebSearch: true,
     autoCompact: true,
     ctxBudget: 24000,
     compactAt: 16000,
@@ -394,15 +396,23 @@
   var TOOLS = [
     { type: 'function', function: {
       name: 'read_page',
-      description: '读取当前网页的标题、网址和正文内容。用于理解网页、总结、提取信息。',
+      description: '读取当前网页的标题、网址和正文内容（含 Shadow DOM 与同源 iframe）。用于理解当前页面、总结、提取信息。',
       parameters: { type: 'object', properties: {
         maxChars: { type: 'number', description: '最多返回字符数，默认 8000' },
         selector: { type: 'string', description: '可选：只读取某个 CSS 选择器区域内的文字' }
       } }
     } },
     { type: 'function', function: {
+      name: 'fetch_page',
+      description: '【读取网页内容优先用这个】在后台请求指定 URL 并解析返回其标题与正文，不会跳转当前页面、不打断用户浏览，也不会丢失当前页面上下文。想知道某个链接/搜索结果的内容时，一律优先调用 fetch_page，只有 fetch_page 失败或必须与页面交互（登录、点击、表单、翻页）时才考虑 navigate。网址可直接写中文，系统自动编码。',
+      parameters: { type: 'object', properties: {
+        url: { type: 'string', description: '目标网页地址，可直接包含中文' },
+        maxChars: { type: 'number', description: '最多返回字符数，默认 8000' }
+      }, required: ['url'] }
+    } },
+    { type: 'function', function: {
       name: 'click_element',
-      description: '模拟点击网页上的元素，如按钮、链接。可用 CSS 选择器或可见文字定位。',
+      description: '模拟点击网页上的元素，如按钮、链接。可用 CSS 选择器或可见文字定位。会尽量在当前标签页完成跳转以支持跨页续接。',
       parameters: { type: 'object', properties: {
         selector: { type: 'string', description: 'CSS 选择器，优先使用' },
         text: { type: 'string', description: '要点击元素的可见文字' },
@@ -410,13 +420,27 @@
       } }
     } },
     { type: 'function', function: {
+      name: 'type_input',
+      description: '向网页的输入框（input/textarea/可编辑区域）注入文本，常用于填写搜索框、表单。可附带回车提交。',
+      parameters: { type: 'object', properties: {
+        text: { type: 'string', description: '要输入的文本内容' },
+        selector: { type: 'string', description: '可选：输入框的 CSS 选择器；不填则自动找页面最合适的可见输入框' },
+        submit: { type: 'boolean', description: '是否随后按回车提交，默认 false' }
+      }, required: ['text'] }
+    } },
+    { type: 'function', function: {
+      name: 'screenshot_page',
+      description: '获取当前网页的长截图（整页 PNG）。截图时会自动临时隐藏 AI 助手弹窗，不遮挡页面内容，截图后自动恢复并将图片保存到本地下载。',
+      parameters: { type: 'object', properties: {} }
+    } },
+    { type: 'function', function: {
       name: 'navigate',
-      description: '让当前标签页跳转到指定网址。网址可直接包含中文或未编码字符（系统内置转换器会自动百分号编码），不要自己手动 encodeURI 以免编码错误。',
+      description: '让当前标签页跳转到指定网址（仅当必须切换页面交互时才用；单纯读取某网页内容请优先用 fetch_page）。网址可直接包含中文或未编码字符，系统会自动百分号编码，不要手动 encodeURI。',
       parameters: { type: 'object', properties: { url: { type: 'string', description: '以 http:// 或 https:// 开头的网址，可直接写中文' } }, required: ['url'] }
     } },
     { type: 'function', function: {
       name: 'web_search',
-      description: '联网搜索互联网，返回相关网页标题、链接与摘要。默认使用 Exa 免费无密钥搜索。',
+      description: '联网搜索互联网，返回相关网页标题、链接与摘要。默认使用 Exa 免费无密钥搜索（可在设置中关闭）。',
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: '搜索关键词或自然语言查询' },
         numResults: { type: 'number', description: '结果数量，默认 5' }
@@ -424,7 +448,7 @@
     } }
   ];
 
-  var TOOL_LABEL = { read_page: '网页读取', click_element: '模拟点击', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
+  var TOOL_LABEL = { read_page: '网页读取', fetch_page: '获取网页', click_element: '模拟点击', type_input: '输入文本', screenshot_page: '长截图', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
 
   /* 记忆焚化工 CREMATOR 的召回工具：AI 凭墓碑中的召回 ID 取回原文（仅焚化开启时注入） */
   var NECRO_TOOL = { type: 'function', function: {
@@ -434,6 +458,15 @@
       recallId: { type: 'string', description: '墓碑中标注的召回 ID，如 mem-a3f2c1' }
     }, required: ['recallId'] }
   } };
+
+  /* 动态工具集：网页搜索可在设置中关闭（部分网关拦截 Exa 会卡住） */
+  function activeTools(cfg) {
+    var list = TOOLS.filter(function (t) {
+      return !(t.function.name === 'web_search' && cfg.enableWebSearch === false);
+    });
+    if (cfg.cremator) list = list.concat([NECRO_TOOL]);
+    return list;
+  }
 
   /* 内置 URL 转换器：AI 手写含中文/空格/全角符号的网址容易编码错误，自动百分号编码修复。
      已编码段（%XX）原样保留，不重复编码；结构字符 :/?#&= 等不受影响。 */
@@ -453,20 +486,201 @@
     try { var r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; } catch (e) { return false; }
   }
 
+  /* 提取页面正文：递归覆盖 Shadow DOM 与同源 iframe（MSN 等 Web Components 站点的正文全在 shadowRoot 里，
+     只读 document.body.innerText 会得到空或只有 cookie 弹窗） */
+  function extractPageText(root, maxChars, selector) {
+    var cap = Math.min(maxChars || 8000, 50000), out = [];
+    var SOLID = /^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|HEAD|LINK|META)$/i;
+    // 临时隐藏 AI 助手自身 UI，避免把面板文字读进网页正文浪费 token
+    var wrap = document.getElementById('aa-wrap'), prevWrap = wrap ? wrap.style.display : '';
+    if (wrap) wrap.style.display = 'none';
+    function collect(el, depth) {
+      if (!el || depth > 6) return;
+      if (el.id === 'aa-wrap') return;
+      if (el.nodeType === 11) { // DocumentFragment(shadowRoot)：逐子元素取 innerText，避开 style
+        for (var c = 0; c < el.childNodes.length; c++) {
+          var cn = el.childNodes[c];
+          if (cn.nodeType === 1 && !SOLID.test(cn.tagName)) {
+            try { var ct = (cn.innerText || cn.textContent || '').replace(/\n{3,}/g, '\n\n').trim(); if (ct) out.push(ct); } catch (e) {}
+          }
+        }
+      } else if (el.nodeType === 1) {
+        try { var t = (el.innerText || '').replace(/\n{3,}/g, '\n\n').trim(); if (t) out.push(t); } catch (e) {}
+      }
+      var all = el.querySelectorAll ? el.querySelectorAll('*') : [];
+      for (var i = 0; i < all.length; i++) {
+        var n = all[i];
+        if (n.tagName && SOLID.test(n.tagName)) continue;
+        if (n.shadowRoot) collect(n.shadowRoot, depth + 1);
+        if (n.tagName === 'IFRAME') {
+          try { if (n.contentDocument && n.contentDocument.body) collect(n.contentDocument.body, depth + 1); } catch (e2) {}
+        }
+      }
+    }
+    var target = root;
+    if (selector) { try { var s = document.querySelector(selector); if (s) target = s; } catch (e) {} }
+    collect(target, 0);
+    // 去重重复片段（shadowRoot 与宿主可能重叠）
+    var uniq = [], seen = {};
+    for (var j = 0; j < out.length; j++) {
+      var key = out[j].slice(0, 100);
+      if (key && !seen[key]) { seen[key] = 1; uniq.push(out[j]); }
+    }
+    if (wrap) wrap.style.display = prevWrap;
+    var text = uniq.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { content: text.slice(0, cap), truncated: text.length > cap, total: text.length };
+  }
+
+  /* 后台获取指定 URL 网页（不跳转）：借助 GM_xmlhttpRequest 的跨域能力，解析 HTML 正文 */
+  function fetchPage(url, maxChars) {
+    var u = fixUrl(url);
+    if (!/^https?:\/\//i.test(u)) return Promise.resolve(JSON.stringify({ success: false, error: '无效网址' }));
+    var cap = Math.min(maxChars || 8000, 50000);
+    return httpRequest({ method: 'GET', url: u, timeout: 30000 }).then(function (r) {
+      if (r.status && (r.status < 200 || r.status >= 400)) throw new Error('HTTP ' + r.status);
+      var doc = new DOMParser().parseFromString(r.text || '', 'text/html');
+      var junk = doc.querySelectorAll('script,style,noscript,svg,template');
+      for (var i = 0; i < junk.length; i++) junk[i].remove();
+      var title = (doc.title || '').trim();
+      var body = doc.body || doc.documentElement;
+      var text = (body.innerText || body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+      return JSON.stringify({ success: true, url: u, title: title, content: text.slice(0, cap), truncated: text.length > cap });
+    }).catch(function (e) {
+      return JSON.stringify({ success: false, url: u, error: '获取失败：' + (e && e.message || e) + '（站点可能拦截跨域请求，必要时改用 navigate 跳转）' });
+    });
+  }
+
+  /* 获取整页长截图：截图前临时隐藏 #aa-wrap（悬浮球+面板+设置弹窗），避免挡住网页，截完恢复并下载 PNG。
+     关键：SVG foreignObject 内任何外链资源（图片 / 字体 / CSS url()）都会污染 canvas 导致 toDataURL 失败，
+     因此克隆时剥离所有外部资源，仅保留纯文本与内联样式，保证一定能导出。 */
+  function captureLongScreenshot() {
+    return new Promise(function (resolve) {
+      var wrap = document.getElementById('aa-wrap');
+      var prev = wrap ? wrap.style.display : '';
+      function restore() { try { if (wrap) wrap.style.display = prev; } catch (e) {} }
+      if (wrap) wrap.style.display = 'none';
+      try {
+        var w = Math.max(document.documentElement.scrollWidth || 0, document.body ? document.body.scrollWidth : 0, W.innerWidth || 390);
+        var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, W.innerHeight || 844);
+        h = Math.min(h, 24000); // 防止超长页面撑爆内存
+        var css = '';
+        for (var si = 0; si < document.styleSheets.length; si++) {
+          try {
+            var rules = document.styleSheets[si].cssRules;
+            for (var ri = 0; ri < rules.length; ri++) {
+              var ct = rules[ri].cssText || '';
+              if (ct.indexOf('url(') === -1 && ct.indexOf('@import') === -1) css += ct + '\n';
+            }
+          } catch (e) {}
+        }
+        var clone = document.documentElement.cloneNode(true);
+        // 剥离所有可能触发外部加载/污染 canvas 的元素
+        var junk = clone.querySelectorAll('script,link,img,iframe,video,audio,canvas,picture,source,object,embed,svg');
+        for (var k = 0; k < junk.length; k++) junk[k].remove();
+        // 去掉行内样式里的 url(...)
+        var styled = clone.querySelectorAll('[style]');
+        for (var j = 0; j < styled.length; j++) {
+          try { styled[j].removeAttribute('style'); } catch (e) {}
+        }
+        var st = document.createElement('style'); st.textContent = css;
+        clone.insertBefore(st, clone.firstChild);
+        clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        var xhtml = new XMLSerializer().serializeToString(clone);
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
+          '<foreignObject width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
+        var svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = w; canvas.height = h;
+            var ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            var dataUrl = canvas.toDataURL('image/png');
+            restore();
+            var a = document.createElement('a');
+            a.href = dataUrl; a.download = 'page-longshot-' + Date.now() + '.png';
+            (document.body || document.documentElement).appendChild(a);
+            try { a.click(); } catch (e) {}
+            setTimeout(function () { try { a.remove(); } catch (e) {} }, 1000);
+            resolve(JSON.stringify({ success: true, width: w, height: h, note: '已生成整页长截图并保存到下载（截图时已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）' }));
+          } catch (e2) {
+            restore();
+            resolve(JSON.stringify({ success: false, error: '截图导出失败：' + (e2 && e2.message || e2) }));
+          }
+        };
+        img.onerror = function () { restore(); resolve(JSON.stringify({ success: false, error: '截图渲染失败（页面结构过于复杂）' })); };
+        setTimeout(function () { if (img.src) { img.onload = img.onerror = null; restore(); resolve(JSON.stringify({ success: false, error: '截图超时' })); } }, 25000);
+        img.src = svgUrl;
+      } catch (e) { restore(); resolve(JSON.stringify({ success: false, error: '截图失败：' + (e && e.message || e) })); }
+    });
+  }
+
+  /* 向网页输入框注入文本（兼容 React/Vue 的受控组件：用原生 setter + input/change 事件） */
+  function typeInput(args) {
+    var el = null;
+    if (args.selector) { try { el = document.querySelector(args.selector); } catch (e) {} }
+    if (!el) {
+      var cands = document.querySelectorAll('input:not([type=hidden]):not([type=password]),textarea,[contenteditable="true"]');
+      for (var i = 0; i < cands.length; i++) if (visibleNode(cands[i])) { el = cands[i]; break; }
+    }
+    if (!el) return Promise.resolve(JSON.stringify({ success: false, error: '未找到可输入的文本框' }));
+    try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+    var val = String(args.text == null ? '' : args.text);
+    try {
+      el.focus();
+      var isCE = el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+      if (isCE) {
+        el.textContent = val;
+      } else {
+        var proto = el.tagName === 'TEXTAREA' ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
+        var setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+        if (setter) setter.call(el, val); else el.value = val;
+      }
+      var E = W.Event || Event;
+      el.dispatchEvent(new E('input', { bubbles: true }));
+      el.dispatchEvent(new E('change', { bubbles: true }));
+    } catch (e) { return Promise.resolve(JSON.stringify({ success: false, error: '注入文本失败：' + e.message })); }
+    var submitted = false;
+    if (args.submit) {
+      try {
+        var K = W.KeyboardEvent || KeyboardEvent;
+        el.dispatchEvent(new K('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+        el.dispatchEvent(new K('keypress', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+      } catch (e) {}
+      submitted = true;
+    }
+    return Promise.resolve(JSON.stringify({ success: true, tag: el.tagName, text: val.slice(0, 120), submitted: submitted }));
+  }
+
   function executeTool(name, args) {
     args = args || {};
     try {
       if (name === 'read_page') {
+        var selErr = '';
+        if (args.selector) { try { if (!document.querySelector(args.selector)) selErr = '未找到选择器 ' + args.selector; } catch (e) { selErr = '选择器无效：' + args.selector; } }
+        if (selErr) return Promise.resolve(JSON.stringify({ success: false, error: selErr }));
         var root = document.body || document.documentElement;
-        if (args.selector) { try { var s = document.querySelector(args.selector); if (s) root = s; } catch (e) {} }
-        var text = (root.innerText || root.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-        var max = Math.min(args.maxChars || 8000, 50000);
-        return Promise.resolve(JSON.stringify({ success: true, title: document.title, url: location.href, content: text.slice(0, max), truncated: text.length > max }));
+        var res = extractPageText(root, args.maxChars || 8000, args.selector);
+        return Promise.resolve(JSON.stringify({ success: true, title: document.title, url: location.href, content: res.content, truncated: res.truncated }));
       }
+      if (name === 'fetch_page') return fetchPage(args.url, args.maxChars || 8000);
+      if (name === 'type_input') return typeInput(args);
+      if (name === 'screenshot_page') return captureLongScreenshot();
       if (name === 'click_element') {
         var el = null;
         if (args.selector) { try { el = document.querySelector(args.selector); } catch (e) {} }
         if (el && !visibleNode(el)) el = null;
+        // Shadow DOM 内元素：selector 由内部根查找
+        if (!el && args.selector) {
+          var all = document.querySelectorAll('*');
+          for (var si = 0; si < all.length; si++) {
+            if (all[si].shadowRoot) {
+              try { var inShadow = all[si].shadowRoot.querySelector(args.selector); if (inShadow && visibleNode(inShadow)) { el = inShadow; break; } } catch (e) {}
+            }
+          }
+        }
         if (!el && args.text) {
           var nodes = document.querySelectorAll('a,button,input,[role="button"],[onclick],li,span,div');
           var m = [];
@@ -484,7 +698,20 @@
           el.style.outline = '2px solid #6366f1'; el.style.outlineOffset = '2px';
           setTimeout(function () { try { el.style.outline = oldOutline; } catch (e) {} }, 1000);
         } catch (e) {}
-        // 真正触发点击：合成完整指针/鼠标事件序列（v2.4.2 及之前只定位未点击，导致"点了没反应"）
+        // 关键修复：链接带 target="_blank" 时会在新标签页打开，当前页不变 + 续接失效（Bing 搜索结果全是 _blank）。
+        // 先把 target 临时改为 _self，让点击在当前标签页完成跳转。
+        var oldTarget = null, aHref = '';
+        try {
+          if (el.tagName === 'A' && el.getAttribute('href') && el.getAttribute('href') !== '#') {
+            aHref = el.href || el.getAttribute('href');
+            if (el.getAttribute('target') === '_blank') {
+              oldTarget = '_blank';
+              el.setAttribute('target', '_self');
+              setTimeout(function () { try { if (el && oldTarget) el.setAttribute('target', oldTarget); } catch (e) {} }, 2500);
+            }
+          }
+        } catch (e) {}
+        // 真正触发点击：合成完整指针/鼠标事件序列
         try {
           var cr = el.getBoundingClientRect();
           var clickOpt = { bubbles: true, cancelable: true, view: W, clientX: cr.left + cr.width / 2, clientY: cr.top + cr.height / 2 };
@@ -496,12 +723,17 @@
             el.dispatchEvent(new EvCtor(evName, clickOpt));
           }
         } catch (e) {}
-        // a 链接兜底：合成事件未触发导航时手动跳转（含中文自动编码）
-        var aHref = '';
-        try { if (el.tagName === 'A' && el.getAttribute('href') && el.getAttribute('href') !== '#') aHref = el.href || el.getAttribute('href'); } catch (e) {}
-        if (aHref) setTimeout(function () { try { if (location.href === aHref) location.href = fixUrl(aHref); } catch (e) {} }, 500);
+        // a 链接兜底：合成事件未触发导航时手动在当前页跳转（含中文自动编码）
+        if (aHref) {
+          var goUrl = fixUrl(aHref);
+          setTimeout(function () {
+            try {
+              if (location.href === aHref || location.href === goUrl) location.href = goUrl;
+            } catch (e) {}
+          }, 450);
+        }
         var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120), clicked: true, note: '已触发点击事件序列（pointer/mouse/click）' };
-        if (aHref) clickRes.link = aHref;
+        if (aHref) { clickRes.link = aHref; clickRes.note = '已尝试在当前标签页打开链接'; }
         return Promise.resolve(JSON.stringify(clickRes));
       }
       if (name === 'navigate') {
@@ -514,7 +746,11 @@
         if (navUrl !== rawUrl) { navRes.urlFixed = true; navRes.originalUrl = rawUrl; navRes.note = '网址含中文/空格，已自动编码后跳转'; }
         return Promise.resolve(JSON.stringify(navRes));
       }
-      if (name === 'web_search') return webSearch(args.query, args.numResults);
+      if (name === 'web_search') {
+        var scfg = getConfig();
+        if (scfg.enableWebSearch === false) return Promise.resolve(JSON.stringify({ success: false, error: '网页搜索已在设置中关闭' }));
+        return webSearch(args.query, args.numResults);
+      }
       if (name === 'necromancy') {
         // 记忆焚化工的召回：凭召回 ID 从当前会话的焚化账本取回原文
         var ledger = [];
@@ -716,6 +952,12 @@
     '.aa-btnline{display:flex;gap:8px;margin-top:8px;}.aa-btnline button{flex:1;padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.7);font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
     '.aa-field.ctxnum{display:flex;gap:8px;}.aa-field.ctxnum label{flex:1;display:block;font-size:12px;color:#6b7280;margin-bottom:0;}.aa-field.ctxnum input{margin-top:4px;font-size:13px;padding:8px 10px;}.aa-subnote{font-size:11px;color:#9ca3af;line-height:1.5;margin:-2px 0 10px;}' +
     '.aa-set-btns{display:flex;gap:10px;margin-top:14px;}.aa-set-btns button{flex:1;padding:11px;border-radius:10px;border:0;font-size:14px;cursor:pointer;}.aa-save{background:var(--aa-c1);color:#fff;}.aa-cancel{background:rgba(243,244,246,.9);color:#374151;}' +
+    '.aa-tabs{display:flex;gap:4px;background:rgba(255,255,255,.55);border-radius:10px;padding:4px;margin-bottom:12px;}' +
+    '.aa-tab{flex:1;text-align:center;padding:8px 4px;font-size:12px;font-weight:600;color:#6b7280;border-radius:8px;cursor:pointer;transition:background .2s,color .2s,transform .18s cubic-bezier(.34,1.5,.55,1);}' +
+    '.aa-tab.active{background:var(--aa-c1);color:#fff;box-shadow:0 2px 8px rgba(var(--aa-c1-rgb),.3);}' +
+    '.aa-tab:active{transform:scale(.94);}' +
+    '.aa-tabpane{display:none;}.aa-tabpane.active{display:block;animation:aaFadeIn .22s ease;}' +
+    '@keyframes aaFadeIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}' +
     '.aa-hint{font-size:11px;color:#9ca3af;line-height:1.6;margin-top:10px;}' +
     '#aa-toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:rgba(17,24,39,.9);color:#fff;font-size:13px;padding:8px 14px;border-radius:20px;opacity:0;transform:translateX(-50%) translateY(8px);transition:opacity .24s ease,transform .3s cubic-bezier(.34,1.3,.5,1);pointer-events:none;z-index:20;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;}' +
     '#aa-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}' +
@@ -802,27 +1044,40 @@
           '</div></div>' +
           '<div id="aa-setmask"><div class="aa-set">' +
             '<div class="aa-set-head"><h3>设置</h3><button class="aa-x" id="s-x" title="保存并关闭">' + ICON_CLOSE + '</button></div>' +
-            '<div class="aa-field"><label>主题配色（参考原神美化）</label><div class="aa-themes" id="s-themes"></div></div>' +
-            '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
-            '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
-            '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
-            '<div class="aa-sub">模型管理</div>' +
-            '<div class="aa-chips" id="s-models"></div>' +
-            '<div class="aa-btnline"><input id="s-newmodel" placeholder="添加模型 ID" style="flex:1"><button id="s-addmodel">添加</button><button id="s-fetchmodels">拉取</button></div>' +
-            '<div class="aa-sub">对话行为</div>' +
-            '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
-            '<div class="aa-field"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
-            '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
-            '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动读取当前网页（提问前 / 换页续接后先 tool call 一次 read_page，结果永久留在历史，默认关闭）</div>' +
-            '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
-            '<div class="aa-sub">上下文管理</div>' +
-            '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
-            '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
-            '<div class="aa-subnote">适配大窗口模型：千问 262k 可设「硬预算 200000 / 压缩阈值 150000」。压缩阈值自动限制在硬预算的 80% 以内。</div>' +
-            '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
-            '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
+            '<div class="aa-tabs" id="s-tabs">' +
+              '<div class="aa-tab active" data-tab="basic">基础</div>' +
+              '<div class="aa-tab" data-tab="model">模型服务</div>' +
+              '<div class="aa-tab" data-tab="search">搜索服务</div>' +
+              '<div class="aa-tab" data-tab="context">上下文管理</div>' +
+            '</div>' +
+            '<div class="aa-tabpane active" data-pane="basic">' +
+              '<div class="aa-field"><label>主题配色（参考原神美化）</label><div class="aa-themes" id="s-themes"></div></div>' +
+              '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动读取当前网页（提问前 / 换页续接后先 tool call 一次 read_page，结果永久留在历史，默认关闭）</div>' +
+              '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
+              '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
+              '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 获取网页 / 模拟点击 / 输入文本 / 长截图 / 网页跳转 / 联网搜索。回答支持 Markdown 与 LaTeX 公式。</div>' +
+            '</div>' +
+            '<div class="aa-tabpane" data-pane="model">' +
+              '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
+              '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
+              '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
+              '<div class="aa-sub">模型管理</div>' +
+              '<div class="aa-chips" id="s-models"></div>' +
+              '<div class="aa-btnline"><input id="s-newmodel" placeholder="添加模型 ID" style="flex:1"><button id="s-addmodel">添加</button><button id="s-fetchmodels">拉取</button></div>' +
+              '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
+            '</div>' +
+            '<div class="aa-tabpane" data-pane="search">' +
+              '<div class="aa-toggle" id="s-websearch"><span class="aa-dot"></span>启用网页搜索工具（部分网关会拦截 Exa 导致卡住，可关闭）</div>' +
+              '<div class="aa-field"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
+              '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
+            '</div>' +
+            '<div class="aa-tabpane" data-pane="context">' +
+              '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
+              '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
+              '<div class="aa-subnote">适配大窗口模型：千问 262k 可设「硬预算 200000 / 压缩阈值 150000」。压缩阈值自动限制在硬预算的 80% 以内。</div>' +
+              '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
+            '</div>' +
             '<div class="aa-set-btns"><button class="aa-cancel" id="s-cancel">取消</button><button class="aa-save" id="s-save">保存</button></div>' +
-            '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 模拟点击 / 网页跳转 / 联网搜索（Exa 免费）。回答支持 Markdown 与 LaTeX 公式。</div>' +
           '</div></div>' +
           '<div id="aa-toast"></div>' +
         '</div>' +
@@ -1365,6 +1620,7 @@
     /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
     function runRound(conv, cfg, startRounds) {
       var rounds = startRounds || 0, MAX = 30;
+      var failStreak = 0, toolBanned = false; // 失败熔断：连续失败禁止继续调工具，避免反复重试浪费 tk
       // 新任务开始：重置停止标志（上一轮的停止不应影响本次提问）
       GEN.aborted = false; GEN.ctrl = null;
       // 本次提问的轮次组 ID：同一提问下的所有中间轮与最终回答合并渲染为一个回答框
@@ -1390,13 +1646,20 @@
       }
       function roundInner() {
         var built = buildMessages(conv, cfg);
+        var msgs = built.messages;
+        // 失败熔断触发后：移除 tools 让模型无法再调用工具，并追加强提示直接基于已有信息回答
+        if (toolBanned) {
+          msgs = msgs.concat([{ role: 'user', content: '【系统提示】此前工具调用连续失败，请立即停止重试工具，直接基于已有的对话历史与信息给出最终回答；如信息不足，如实说明即可，不要再次调用工具。' }]);
+        }
         var payload = {
           model: cfg.model,
-          messages: built.messages,
-          tools: cfg.cremator ? TOOLS.concat([NECRO_TOOL]) : TOOLS,
-          tool_choice: 'auto',
+          messages: msgs,
           stream: !!cfg.useStream
         };
+        if (!toolBanned) {
+          payload.tools = activeTools(cfg);
+          payload.tool_choice = 'auto';
+        }
         if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || 'medium';
         updateCtxDisplay(built.tokens);
 
@@ -1419,7 +1682,7 @@
             persist(); renderMessages();
             return;
           }
-          if (res.toolCalls && res.toolCalls.length) {
+          if (res.toolCalls && res.toolCalls.length && !toolBanned) {
             rounds++;
             // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id
             placeholder.apiToolCalls = res.toolCalls;
@@ -1446,6 +1709,19 @@
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
                 return executeTool(tc.function.name, args).then(function (result) {
+                  // 失败熔断：统计连续失败，避免 AI 因一次失败反复调用同一工具浪费 token
+                  var ok = true;
+                  try { ok = JSON.parse(result).success !== false; } catch (e) {}
+                  if (ok) failStreak = 0;
+                  else {
+                    failStreak++;
+                    if (failStreak >= 2) toolBanned = true;
+                    try {
+                      var jo = JSON.parse(result);
+                      jo.hint = '工具调用失败，请勿以相同方式反复重试；换其他工具或直接基于已有信息回答。';
+                      result = JSON.stringify(jo);
+                    } catch (e2) {}
+                  }
                   conv.messages.push({ role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result });
                   placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
                   persist(); renderMessages();
@@ -1453,6 +1729,8 @@
               });
             });
             chain.then(function () {
+              // 熔断后仍进入下一轮，但已移除 tools 并附提示，模型只能产出最终回答
+              if (toolBanned) { round(); return; }
               if (hasNavTool) {
                 // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管
                 setTimeout(function () { round(); }, 1200);
@@ -1555,6 +1833,7 @@
       renderModelChips(pendingCfg.models || []);
       $('#s-inject').className = 'aa-toggle' + (pendingCfg.injectPage ? ' on' : '');
       $('#s-stream').className = 'aa-toggle' + (pendingCfg.useStream ? ' on' : '');
+      $('#s-websearch').className = 'aa-toggle' + (pendingCfg.enableWebSearch !== false ? ' on' : '');
       $('#s-compact').className = 'aa-toggle' + (pendingCfg.autoCompact !== false ? ' on' : '');
       $('#s-budget').value = ctxParams(pendingCfg).budget;
       $('#s-compactat').value = ctxParams(pendingCfg).compactAt;
@@ -1575,6 +1854,7 @@
         searchProvider: $('#s-search').value,
         exaKey: $('#s-exa').value.trim(),
         useStream: $('#s-stream').classList.contains('on'),
+        enableWebSearch: $('#s-websearch').classList.contains('on'),
         autoCompact: $('#s-compact').classList.contains('on'),
         ctxBudget: Math.round(+$('#s-budget').value) || 24000,
         compactAt: Math.round(+$('#s-compactat').value) || 16000,
@@ -1631,8 +1911,19 @@
     });
     $('#s-inject').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-stream').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-websearch').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-compact').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-cremator').addEventListener('click', function () { this.classList.toggle('on'); });
+    // 设置分板块标签切换
+    $('#s-tabs').addEventListener('click', function (e) {
+      var tab = e.target.closest('[data-tab]');
+      if (!tab) return;
+      var key = tab.getAttribute('data-tab');
+      Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('active', c === tab); });
+      Array.prototype.forEach.call(setmask.querySelectorAll('.aa-tabpane'), function (p) {
+        p.classList.toggle('active', p.getAttribute('data-pane') === key);
+      });
+    });
     $('#s-resetpos').addEventListener('click', function () { resetPos(); toastMsg('悬浮球位置已重置'); });
 
     /* ============ 其余事件 ============ */
