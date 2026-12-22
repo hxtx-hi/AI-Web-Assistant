@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.4.4
+// @version      2.4.5
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -26,6 +26,7 @@
  * - v2.4.2：上下文硬预算 / 压缩触发阈值开放自定义（设置→上下文管理，适配千问 262k 等大窗口模型）
  * - v2.4.3：内置 URL 转换器（AI 跳转含中文网址自动编码，不再手写错）；停止输出按钮（生成中发送键变停止键）；修复模拟点击从未真正触发点击事件的 bug
  * - v2.4.4：修复拖慢宿主网页加载的问题——KaTeX 改为按需懒加载 + 多 CDN 源回退 + 超时放弃，不再在页面加载阶段请求 jsdelivr（大陆访问挂起会推迟整页 load 事件）
+ * - v2.4.5：自动注入网页内容改为「提问前 / 换页续接后先真实 tool call 一次 read_page」，结果落盘为标准对话历史；移除 pageSnapshot 避免覆盖注入内容
  */
 (function () {
   'use strict';
@@ -434,17 +435,6 @@
     }, required: ['recallId'] }
   } };
 
-  /* 当前页面内容快照：跳转/点击换页前固化到工具结果，否则旧页内容换页即失（网页注入只存在于当次请求） */
-  function pageSnapshot(maxChars) {
-    try {
-      var cfg = getConfig();
-      if (!cfg.injectPage) return undefined;
-      var text = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim();
-      if (!text) return undefined;
-      return { title: document.title, fromUrl: location.href, content: text.slice(0, maxChars || 6000) };
-    } catch (e) { return undefined; }
-  }
-
   /* 内置 URL 转换器：AI 手写含中文/空格/全角符号的网址容易编码错误，自动百分号编码修复。
      已编码段（%XX）原样保留，不重复编码；结构字符 :/?#&= 等不受影响。 */
   function fixUrl(raw) {
@@ -510,10 +500,8 @@
         var aHref = '';
         try { if (el.tagName === 'A' && el.getAttribute('href') && el.getAttribute('href') !== '#') aHref = el.href || el.getAttribute('href'); } catch (e) {}
         if (aHref) setTimeout(function () { try { if (location.href === aHref) location.href = fixUrl(aHref); } catch (e) {} }, 500);
-        var clickSnap = pageSnapshot(6000);
         var clickRes = { success: true, tag: el.tagName, text: (el.innerText || el.value || '').trim().slice(0, 120), clicked: true, note: '已触发点击事件序列（pointer/mouse/click）' };
         if (aHref) clickRes.link = aHref;
-        if (clickSnap) { clickRes.pageSnapshot = clickSnap; clickRes.note = '点击可能导致换页，已附当前页内容快照'; }
         return Promise.resolve(JSON.stringify(clickRes));
       }
       if (name === 'navigate') {
@@ -524,8 +512,6 @@
         setTimeout(function () { location.href = navUrl; }, 300);
         var navRes = { success: true, url: navUrl, note: '即将跳转' };
         if (navUrl !== rawUrl) { navRes.urlFixed = true; navRes.originalUrl = rawUrl; navRes.note = '网址含中文/空格，已自动编码后跳转'; }
-        var navSnap = pageSnapshot(6000);
-        if (navSnap) navRes.pageSnapshot = navSnap;
         return Promise.resolve(JSON.stringify(navRes));
       }
       if (name === 'web_search') return webSearch(args.query, args.numResults);
@@ -827,7 +813,7 @@
             '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
             '<div class="aa-field"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
             '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
-            '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>每次提问注入当前网页内容（默认关闭）</div>' +
+            '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动读取当前网页（提问前 / 换页续接后先 tool call 一次 read_page，结果永久留在历史，默认关闭）</div>' +
             '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
             '<div class="aa-sub">上下文管理</div>' +
             '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
@@ -1114,20 +1100,14 @@
     function estimateTk(s) { return Math.ceil((s || '').length / 1.8); }
 
     function buildMessages(conv, cfg) {
-      var pageInfo = '';
-      if (cfg.injectPage) {
-        var text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 4000);
-        pageInfo = '\n\n【当前网页内容（自动注入·摘要）】\n标题：' + document.title + '\n网址：' + location.href + '\n正文：' + text +
-                   '\n（注入仅为摘要。需要完整内容请调用 read_page，其结果会完整保留在对话历史中）';
-      }
       var out = [{
         role: 'system',
         content: '你是一个运行在用户浏览器中的 AI 助手，默认用中文简洁清晰地回答，支持 Markdown 与 LaTeX 公式。' +
                  '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
-                 '重要：你拥有完整的对话历史。换页续接时直接基于历史继续任务，不要重复梳理或重新获取已获取过的内容。' +
-                 '当你跳转到新页面时，跳转前页面的内容快照会附在跳转工具的返回结果（pageSnapshot）里并永久保留；需要跨页面总结时，回顾历史中所有已访问页面的内容，不要遗漏任何一页。' +
+                 '重要：你拥有完整的对话历史。开启「自动注入网页内容」时，每次提问前与每次换页续接后，系统都会先自动调用一次 read_page 并把当前网页内容作为工具结果永久记录在历史中；' +
+                 '需要跨页面总结时，回顾历史中每一次 read_page 结果，不要遗漏任何一页，也不要把旧页内容误当成新页。' +
                  (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
-                 '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title + pageInfo
+                 '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title
       }];
       conv.messages.forEach(function (m) {
         if (m.role === 'summary') {
@@ -1187,7 +1167,6 @@
 
     function estimateConvTk(conv, cfg) {
       var total = 500;
-      if (cfg.injectPage) total += estimateTk((document.body ? document.body.innerText : '').slice(0, 4000));
       conv.messages.forEach(function (m) { total += estimateTk(JSON.stringify(m)); });
       return total;
     }
@@ -1363,6 +1342,26 @@
       if (changed) persist();
     }
 
+    /* 自动注入网页内容（新机制）：先真实 tool call 一次 read_page，把网页内容作为标准
+       assistant(tool_calls) + tool 消息永久落盘，随后才请求 LLM。
+       提问前与每次换页续接后各执行一次（两者共用 runRound），因此无需 pageSnapshot，
+       每页内容都在对话历史里，也不会被下一次 system 注入覆盖。 */
+    function preReadPage(conv, cfg, turnId) {
+      if (!cfg.injectPage) return Promise.resolve();
+      var callId = 'call_readpage_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      var tc = { id: callId, type: 'function', function: { name: 'read_page', arguments: '{"maxChars":8000}' } };
+      return executeTool('read_page', { maxChars: 8000 }).then(function (result) {
+        if (GEN.aborted) return;
+        conv.messages.push({
+          role: 'assistant', content: '', apiToolCalls: [tc],
+          tools: [{ name: 'read_page', toolCallId: callId, content: result }],
+          turnId: turnId, think: false, thinking: false
+        });
+        conv.messages.push({ role: 'tool', name: 'read_page', tool_call_id: callId, content: result });
+        persist(); renderMessages();
+      }).catch(function () {});
+    }
+
     /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
     function runRound(conv, cfg, startRounds) {
       var rounds = startRounds || 0, MAX = 30;
@@ -1480,7 +1479,8 @@
           persist(); renderMessages();
         });
       }
-      round();
+      // 先 tool call 一次 read_page（提问前 / 换页续接后），再请求 LLM
+      preReadPage(conv, cfg, turnId).then(function () { round(); });
     }
 
     /* 新页面加载后：检测续接标记 → 恢复面板状态 → 让 AI 接着回答 → 清除标记 */
@@ -1511,7 +1511,7 @@
       setTyping(true);
       toastMsg('已恢复页面，AI 继续回答…');
       renderMessages();
-      // buildMessages 读取当前（新）页面内容——网页注入开启时自动注入新页
+      // runRound 入口会在网页注入开启时先自动 tool call 一次 read_page 读取新页内容，再请求 LLM
       // 继承上一页的轮次计数，保证多次跳转时上限保护跨页生效
       runRound(conv, cfg, mark.rounds || 0);
       return true;
