@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.4.3
+// @version      2.4.4
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -25,6 +25,7 @@
  * - v2.2：悬浮球图标改为斜体粗体「AI」，不再沿用原神美化的菱形
  * - v2.4.2：上下文硬预算 / 压缩触发阈值开放自定义（设置→上下文管理，适配千问 262k 等大窗口模型）
  * - v2.4.3：内置 URL 转换器（AI 跳转含中文网址自动编码，不再手写错）；停止输出按钮（生成中发送键变停止键）；修复模拟点击从未真正触发点击事件的 bug
+ * - v2.4.4：修复拖慢宿主网页加载的问题——KaTeX 改为按需懒加载 + 多 CDN 源回退 + 超时放弃，不再在页面加载阶段请求 jsdelivr（大陆访问挂起会推迟整页 load 事件）
  */
 (function () {
   'use strict';
@@ -560,18 +561,40 @@
   }
 
   /* ============ Markdown + 公式渲染 ============ */
-  function ensureKatex(cb) {
-    if (W.katex) return cb(true);
-    var link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';
-    document.head.appendChild(link);
-    var s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';
-    s.onload = function () { cb(true); };
-    s.onerror = function () { cb(false); };
-    document.head.appendChild(s);
+  /* KaTeX 多源懒加载：仅当消息真的包含公式才注入，逐源尝试（大陆可达的 npmmirror 优先兜底），
+     单源 8 秒超时放弃，全部失败后不再重复注入。绝不在页面加载阶段预热，避免拖慢宿主网页 load 事件。 */
+  var KATEX_SOURCES = [
+    'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/',
+    'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/',
+    'https://registry.npmmirror.com/katex/0.16.11/files/dist/'
+  ];
+  var _katexState = 'idle'; // idle | loading | ok | failed
+  var _needsKatex = false;  // 本轮渲染出现了公式但引擎未就绪 → renderMessages 收口触发懒加载
+  function loadKatex(cb) {
+    if (W.katex) { _katexState = 'ok'; return cb(true); }
+    if (_katexState === 'ok') return cb(true);
+    if (_katexState === 'failed') return cb(false);
+    if (_katexState === 'loading') { _katexCbs.push(cb); return; }
+    _katexState = 'loading'; _katexCbs = [cb];
+    function trySource(idx) {
+      if (idx >= KATEX_SOURCES.length) { _katexState = 'failed'; finish(false); return; }
+      var base = KATEX_SOURCES[idx];
+      var link = document.createElement('link');
+      link.rel = 'stylesheet'; link.href = base + 'katex.min.css';
+      var s = document.createElement('script');
+      s.src = base + 'katex.min.js';
+      var done = false, timer = null;
+      function next() { if (done) return; done = true; clearTimeout(timer); try { s.remove(); link.remove(); } catch (e) {} trySource(idx + 1); }
+      function finish(ok) { if (done) return; done = true; clearTimeout(timer); _katexState = ok ? 'ok' : 'failed'; var cbs = _katexCbs; _katexCbs = []; for (var i = 0; i < cbs.length; i++) { try { cbs[i](ok); } catch (e) {} } }
+      s.onload = function () { if (W.katex) finish(true); else next(); };
+      s.onerror = next;
+      timer = setTimeout(next, 8000); // 单源超时 8 秒换下一源
+      document.head.appendChild(link);
+      document.head.appendChild(s);
+    }
+    trySource(0);
   }
+  var _katexCbs = [];
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
@@ -597,6 +620,7 @@
     html = html.replace(/^\s*---+\s*$/gm, '<hr>');
     html = html.replace(/\n/g, '<br>');
 
+    var _hadPendingFormula = false;
     html = html.replace(/\u0000F(\d+)\u0000/g, function (_, idx) {
       var item = formulas[+idx];
       if (!item) return '';
@@ -604,8 +628,10 @@
         try { return W.katex.renderToString(item.f, { displayMode: !item.inline, throwOnError: false }); }
         catch (e) { return esc((item.inline ? '$' : '$$') + item.f + (item.inline ? '$' : '$$')); }
       }
+      if (_katexState !== 'failed') _hadPendingFormula = true; // 有公式但 KaTeX 未就绪
       return esc((item.inline ? '$' : '$$') + item.f + (item.inline ? '$' : '$$'));
     });
+    if (_hadPendingFormula) _needsKatex = true; // 由 renderMessages 收口触发懒加载，成功后重渲染
     return html;
   }
 
@@ -738,7 +764,9 @@
     var style = document.createElement('style');
     style.textContent = CSS;
     (document.head || document.documentElement).appendChild(style);
-    ensureKatex(function () {});
+    // 修复：不再在页面加载时预热 KaTeX——此前无条件注入 jsdelivr 的 script/link，
+    // 大陆访问该 CDN 会长时间挂起并推迟页面 load 事件，导致整页"一直加载中"。
+    // 现改为仅在回答真正包含公式时按需加载（见 renderMarkdown → loadKatex）。
   }
 
   var ICON_MENU = '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>';
@@ -1040,6 +1068,11 @@
       });
       msgs.innerHTML = html;
       msgs.scrollTop = msgs.scrollHeight;
+      // 懒加载公式引擎：仅在真的渲染到了公式且 KaTeX 未就绪时触发，加载成功后重渲染一次
+      if (_needsKatex) {
+        _needsKatex = false;
+        loadKatex(function (ok) { if (ok) renderMessages(); });
+      }
     }
 
     // 工具条 / 思考行展开收起（事件委托）
