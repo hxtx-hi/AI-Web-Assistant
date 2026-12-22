@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.5
+// @version      2.5.6
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -33,6 +33,7 @@
  * - v2.5.3：截图删除 HTML 注释节点修复 wiki.biligame.com 等含 "--" 注释页的 SVG 解析失败，改为分段截图保持原宽可读；截图 base64 不落盘避免撑爆存储致插件不加载；resume 标记记录 fromUrl + pagehide/pageshow 守卫，修复手动返回原页再跳一次
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
+ * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
  */
 (function () {
   'use strict';
@@ -521,47 +522,104 @@
     try { var r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; } catch (e) { return false; }
   }
 
-  /* 提取页面正文：递归覆盖 Shadow DOM 与同源 iframe（MSN 等 Web Components 站点的正文全在 shadowRoot 里，
-     只读 document.body.innerText 会得到空或只有 cookie 弹窗） */
+  /* 提取页面正文：
+     1) 优先定位主内容容器（MediaWiki / article / main 等），先隐藏导航、侧边栏、页脚、目录等噪音再整体读取，
+        避免把整页菜单塞满 8000 字符而挤掉正文（原神 wiki 典型症状）。
+     2) 只对少量容器调用 innerText（旧版对每个 DOM 元素都调 innerText，上千次强制重排导致移动端极端卡顿，
+        跳转后页面刚加载时尤其明显），Shadow DOM / 同源 iframe 只按宿主整体取一次文本。
+     3) 依然递归覆盖 Shadow DOM 与同源 iframe，兼容 MSN 等 Web Components 站点。 */
+  var NOISE_SEL = [
+    'script,style,noscript,svg,template,link,meta',
+    'nav,header,footer,aside',
+    '[role="navigation"],[role="banner"],[role="complementary"],[role="search"]',
+    '.sidebar,.side-bar,.sidenav,.nav,.navbar,.nav-bar,.menu,.main-menu,.site-nav,.site-header,.site-footer',
+    '.header,.footer,.ad,.ads,.advert,.advertisement,.comment,.comments,.breadcrumb,.breadcrumbs,.toc,.share,.share-bar',
+    '.related,.recommend,.recommendations,.popup,.modal,.modal-dialog,.mw-editsection,.navbox,.printfooter,.catlinks,.map-dh,.mw-breadcrumb'
+  ].join(',');
+  var MAIN_SEL = [
+    '#mw-content-text .mw-parser-output', '#mw-content-text', '#bodyContent', '.mw-parser-output',
+    'article', 'main', '[role="main"]', '#content', '#main', '#article',
+    '.article-content', '.post-content', '.entry-content', '.markdown-body', '.doc-content', '.article', '.content'
+  ];
+  function cleanText(s) { return (s || '').replace(/\n{3,}/g, '\n\n').trim(); }
   function extractPageText(root, maxChars, selector) {
     var cap = Math.min(maxChars || 8000, 50000), out = [];
-    var SOLID = /^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|HEAD|LINK|META)$/i;
     // 临时隐藏 AI 助手自身 UI，避免把面板文字读进网页正文浪费 token
     var wrap = document.getElementById('aa-wrap'), prevWrap = wrap ? wrap.style.display : '';
     if (wrap) wrap.style.display = 'none';
-    function collect(el, depth) {
-      if (!el || depth > 6) return;
-      if (el.id === 'aa-wrap') return;
-      if (el.nodeType === 11) { // DocumentFragment(shadowRoot)：逐子元素取 innerText，避开 style
-        for (var c = 0; c < el.childNodes.length; c++) {
-          var cn = el.childNodes[c];
-          if (cn.nodeType === 1 && !SOLID.test(cn.tagName)) {
-            try { var ct = (cn.innerText || cn.textContent || '').replace(/\n{3,}/g, '\n\n').trim(); if (ct) out.push(ct); } catch (e) {}
-          }
-        }
-      } else if (el.nodeType === 1) {
-        try { var t = (el.innerText || '').replace(/\n{3,}/g, '\n\n').trim(); if (t) out.push(t); } catch (e) {}
-      }
-      var all = el.querySelectorAll ? el.querySelectorAll('*') : [];
-      for (var i = 0; i < all.length; i++) {
-        var n = all[i];
-        if (n.tagName && SOLID.test(n.tagName)) continue;
-        if (n.shadowRoot) collect(n.shadowRoot, depth + 1);
-        if (n.tagName === 'IFRAME') {
-          try { if (n.contentDocument && n.contentDocument.body) collect(n.contentDocument.body, depth + 1); } catch (e2) {}
-        }
+
+    // 定位主内容容器：显式 selector 优先；否则按站点/通用选择器命中第一个可见容器
+    var scope = root, mainEl = null;
+    if (selector) { try { var s = document.querySelector(selector); if (s) { scope = s; mainEl = s; } } catch (e) {} }
+    if (!mainEl && root && root.nodeType === 1) {
+      for (var si = 0; si < MAIN_SEL.length; si++) {
+        try {
+          var cand = root.querySelector ? root.querySelector(MAIN_SEL[si]) : document.querySelector(MAIN_SEL[si]);
+          if (cand && visibleNode(cand)) { mainEl = cand; scope = cand; break; }
+        } catch (e) {}
       }
     }
-    var target = root;
-    if (selector) { try { var s = document.querySelector(selector); if (s) target = s; } catch (e) {} }
-    collect(target, 0);
+    // 临时隐藏噪音节点（只改 style，读完统一恢复；不永久改动原页面 DOM）
+    var hidden = [];
+    function hideNoise() {
+      try {
+        var junk = scope.querySelectorAll ? scope.querySelectorAll(NOISE_SEL) : [];
+        for (var i = 0; i < junk.length; i++) {
+          var n = junk[i];
+          if (n === scope || n.contains(scope) || n.id === 'aa-wrap') continue;
+          try {
+            var st = n.style.display;
+            if (st === 'none') continue;
+            n.style.display = 'none';
+            hidden.push([n, st]);
+          } catch (e) {}
+        }
+      } catch (e) {}
+    }
+    function restoreNoise() {
+      for (var i = 0; i < hidden.length; i++) {
+        try { hidden[i][0].style.display = hidden[i][1]; } catch (e) {}
+      }
+    }
+    try {
+      hideNoise();
+      try { out.push(cleanText(scope.innerText || scope.textContent || '')); } catch (e) {}
+    } finally {
+      restoreNoise();
+    }
+
+    // 补充 Shadow DOM 与同源 iframe 文本（整体读取一次，不逐元素遍历）
+    try {
+      var all = (root || document.body).querySelectorAll('*');
+      var SOLID = /^(STYLE|SCRIPT|NOSCRIPT|LINK|META|SVG|TEMPLATE)$/i;
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (el.id === 'aa-wrap') continue;
+        if (el.shadowRoot) {
+          var st = '';
+          var sr = el.shadowRoot;
+          for (var c = 0; c < sr.childNodes.length; c++) {
+            var cn = sr.childNodes[c];
+            if (cn.nodeType === 11 || (cn.nodeType === 1 && !SOLID.test(cn.tagName))) {
+              try { st += (cn.innerText || cn.textContent || '') + '\n'; } catch (e) {}
+            }
+          }
+          var ct = cleanText(st);
+          if (ct) out.push(ct);
+        }
+        if (el.tagName === 'IFRAME') {
+          try { if (el.contentDocument && el.contentDocument.body) out.push(cleanText(el.contentDocument.body.innerText || el.contentDocument.body.textContent)); } catch (e2) {}
+        }
+      }
+    } catch (e) {}
+
+    if (wrap) wrap.style.display = prevWrap;
     // 去重重复片段（shadowRoot 与宿主可能重叠）
     var uniq = [], seen = {};
     for (var j = 0; j < out.length; j++) {
-      var key = out[j].slice(0, 100);
+      var key = out[j].slice(0, 120);
       if (key && !seen[key]) { seen[key] = 1; uniq.push(out[j]); }
     }
-    if (wrap) wrap.style.display = prevWrap;
     var text = uniq.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
     return { content: text.slice(0, cap), truncated: text.length > cap, total: text.length };
   }
@@ -574,11 +632,25 @@
     return httpRequest({ method: 'GET', url: u, timeout: 30000 }).then(function (r) {
       if (r.status && (r.status < 200 || r.status >= 400)) throw new Error('HTTP ' + r.status);
       var doc = new DOMParser().parseFromString(r.text || '', 'text/html');
-      var junk = doc.querySelectorAll('script,style,noscript,svg,template');
-      for (var i = 0; i < junk.length; i++) junk[i].remove();
       var title = (doc.title || '').trim();
       var body = doc.body || doc.documentElement;
-      var text = (body.innerText || body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+      // 与 read_page 一致：优先主内容容器并剔除菜单噪音，避免跨域抓回整页导航
+      var scope = body;
+      for (var si = 0; si < MAIN_SEL.length; si++) {
+        try { var cand = doc.querySelector(MAIN_SEL[si]); if (cand) { scope = cand; break; } } catch (e) {}
+      }
+      var junk = scope.querySelectorAll(NOISE_SEL);
+      for (var i = 0; i < junk.length; i++) {
+        if (junk[i] !== scope && !junk[i].contains(scope) && junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
+      }
+      // 脱离文档时 innerText 会退化为 textContent（无换行），补块级换行保证可读性
+      var blocks = scope.querySelectorAll('p,div,li,h1,h2,h3,h4,h5,h6,tr,section,article,table,br');
+      for (var bi = 0; bi < blocks.length; bi++) {
+        var bn = blocks[bi];
+        if (bn.tagName === 'BR') { if (bn.parentNode) bn.parentNode.insertBefore(doc.createTextNode('\n'), bn); }
+        else bn.appendChild(doc.createTextNode('\n'));
+      }
+      var text = cleanText(scope.innerText || scope.textContent || '');
       return JSON.stringify({ success: true, url: u, title: title, content: text.slice(0, cap), truncated: text.length > cap });
     }).catch(function (e) {
       return JSON.stringify({ success: false, url: u, error: '获取失败：' + (e && e.message || e) + '（站点可能拦截跨域请求，必要时改用 navigate 跳转）' });
@@ -1181,6 +1253,7 @@
                 '<div class="aa-modelmenu" id="aa-modelmenu"></div>' +
               '</div>' +
               '<span class="aa-toggle on" id="aa-think"><span class="aa-dot"></span>思考</span>' +
+              '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页"><span class="aa-dot"></span>读网页</span>' +
               '<select class="aa-sel" id="aa-depth" title="思考深度" style="max-width:100px"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>' +
             '</div>' +
             '<div class="aa-row">' +
@@ -1201,8 +1274,8 @@
               '<div class="aa-tab" data-tab="context">上下文管理</div>' +
             '</div>' +
             '<div class="aa-tabpane active" data-pane="basic">' +
+              '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动注入网页内容（提问前 / 换页续接后自动读取当前网页，默认关闭）</div>' +
               '<div class="aa-field"><label>主题配色（参考原神美化）</label><div class="aa-themes" id="s-themes"></div></div>' +
-              '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动读取当前网页（提问前 / 换页续接后先 tool call 一次 read_page，结果永久留在历史，默认关闭）</div>' +
               '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
               '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
               '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 获取网页 / 模拟点击 / 输入文本 / 长截图 / 网页跳转 / 联网搜索。回答支持 Markdown 与 LaTeX 公式。</div>' +
@@ -1381,18 +1454,14 @@
       var cfg = getConfig();
       renderModelOptions(cfg.model, (cfg.models && cfg.models.length) ? cfg.models : [cfg.model]);
       thinkBtn.className = 'aa-toggle' + (cfg.thinking ? ' on' : '');
+      $('#aa-autoread').className = 'aa-toggle' + (cfg.injectPage ? ' on' : '');
       depthSel.value = cfg.thinkDepth || 'medium';
       depthSel.style.display = cfg.thinking ? '' : 'none';
     }
 
-    function renderMessages() {
-      var conv = currentConv();
-      var html = '';
-      if (!conv.messages.length) {
-        html = '<div class="aa-msg assistant"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>';
-      }
-      // 分组渲染：同一 turnId 的多条 assistant（中间工具轮 + 最终回答）合并为一个回答框
-      // tool 消息不参与渲染（工具结果由 assistant 的 tools 副本展示）
+    // 分组渲染：同一 turnId 的多条 assistant（中间工具轮 + 最终回答）合并为一个回答框
+    // tool 消息不参与渲染（工具结果由 assistant 的 tools 副本展示）
+    function buildGroups(conv) {
       var groups = [];
       conv.messages.forEach(function (m, mi) {
         if (m.role === 'tool') return;
@@ -1401,13 +1470,92 @@
           if (m.turnId && last && last.type === 'asst' && last.turnId === m.turnId) {
             last.parts.push(m);
           } else {
-            // 无 turnId 的历史消息各自独立成组
             groups.push({ type: 'asst', turnId: m.turnId || 'solo-' + mi, parts: [m] });
           }
         } else {
           groups.push({ type: m.role, m: m });
         }
       });
+      return groups;
+    }
+    // tool_call_id -> 截图 data URL 映射（图片只存一份在 tool 消息，UI 展开时取来显示缩略图）
+    function buildShotMap(conv) {
+      var shotMap = {};
+      conv.messages.forEach(function (m) {
+        if (m.role === 'tool' && m.tool_call_id) {
+          var im = m.images ? m.images[0] : m.image;
+          if (im) shotMap[m.tool_call_id] = im;
+        }
+      });
+      return shotMap;
+    }
+    function renderAssistantBody(g, conv, shotMap) {
+      var parts = g.parts;
+      var tools = [];
+      parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
+      var toolHtml = '';
+      if (tools.length) {
+        var rows = tools.map(function (t) {
+          var body = t.content || '';
+          var tomb = null;
+          try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
+          if (tomb) {
+            return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
+              esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
+          }
+          try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
+          var shot = shotMap[t.toolCallId];
+          var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
+          return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
+        }).join('');
+        toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
+          var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
+          return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
+        }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
+      }
+      // 思考行：取组内第一个带思考标记的消息
+      var thinkSrc = null;
+      for (var ti = 0; ti < parts.length; ti++) { if (parts[ti].think) { thinkSrc = parts[ti]; break; } }
+      var thinkHtml = '';
+      if (thinkSrc) {
+        var label = thinkSrc.thinking ? '思考中…' : '已思考';
+        var detail = thinkSrc.reasoning ? esc(thinkSrc.reasoning) : (thinkSrc.thinking ? '正在分析这个问题…' : '（无思考过程记录）');
+        thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
+      }
+      // 正文：取组内最后一个非空 content（最终回答）
+      var bodyText = '';
+      for (var bi = parts.length - 1; bi >= 0; bi--) {
+        if (parts[bi].content && parts[bi].content.trim()) { bodyText = parts[bi].content; break; }
+      }
+      var bodyHtml = bodyText ? renderMarkdown(bodyText) : '';
+      var lastPart = parts[parts.length - 1];
+      var typing = (W.AIAssistant && W.AIAssistant._typing && lastPart === conv.messages[conv.messages.length - 1])
+        ? '<span class="aa-typing"><i></i><i></i><i></i></span>' : '';
+      return thinkHtml + toolHtml + bodyHtml + typing;
+    }
+    function renderMessages(fast) {
+      var conv = currentConv();
+      var groups = buildGroups(conv);
+      // 流式增量：每个 token 只更新最后一个回答框，不重建整段历史、不重复格式化旧工具结果（卡顿主因）
+      if (fast) {
+        var lastBubble = msgs.querySelector('.aa-msg.assistant:last-child .aa-bubble');
+        var lastG = groups[groups.length - 1];
+        if (lastBubble && lastG && lastG.type === 'asst') {
+          var openTool = !!lastBubble.querySelector('.aa-toolbar.open');
+          var openThink = !!lastBubble.querySelector('.aa-think.open');
+          lastBubble.innerHTML = renderAssistantBody(lastG, conv, buildShotMap(conv));
+          if (openTool) { var tb = lastBubble.querySelector('.aa-toolbar'); if (tb) tb.classList.add('open'); }
+          if (openThink) { var th = lastBubble.querySelector('.aa-think'); if (th) th.classList.add('open'); }
+          msgs.scrollTop = msgs.scrollHeight;
+          if (_needsKatex) { _needsKatex = false; loadKatex(function (ok) { if (ok) renderMessages(); }); }
+          return;
+        }
+      }
+      var html = '';
+      if (!conv.messages.length) {
+        html = '<div class="aa-msg assistant"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>';
+      }
+      var shotMap = buildShotMap(conv);
       groups.forEach(function (g) {
         if (g.type === 'user') {
           html += '<div class="aa-msg user"><div class="aa-bubble">' + esc(g.m.content) + '</div></div>';
@@ -1415,56 +1563,7 @@
           var sm = g.m;
           html += '<div class="aa-msg assistant"><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(sm.text || '') + '</div></div></div></div>';
         } else if (g.type === 'asst') {
-          var parts = g.parts;
-          var tools = [];
-          parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
-          // tool_call_id -> 截图 data URL 映射（图片只存一份在 tool 消息，UI 展开时取来显示缩略图）
-          var shotMap = {};
-          conv.messages.forEach(function (m) {
-            if (m.role === 'tool' && m.tool_call_id) {
-              var im = m.images ? m.images[0] : m.image;
-              if (im) shotMap[m.tool_call_id] = im;
-            }
-          });
-          var toolHtml = '';
-          if (tools.length) {
-            var rows = tools.map(function (t) {
-              var body = t.content || '';
-              var tomb = null;
-              try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
-              if (tomb) {
-                return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
-                  esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
-              }
-              try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
-              var shot = shotMap[t.toolCallId];
-              var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
-              return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
-            }).join('');
-            toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
-              var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
-              return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
-            }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
-          }
-          // 思考行：取组内第一个带思考标记的消息
-          var thinkSrc = null;
-          for (var ti = 0; ti < parts.length; ti++) { if (parts[ti].think) { thinkSrc = parts[ti]; break; } }
-          var thinkHtml = '';
-          if (thinkSrc) {
-            var label = thinkSrc.thinking ? '思考中…' : '已思考';
-            var detail = thinkSrc.reasoning ? esc(thinkSrc.reasoning) : (thinkSrc.thinking ? '正在分析这个问题…' : '（无思考过程记录）');
-            thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
-          }
-          // 正文：取组内最后一个非空 content（最终回答）
-          var bodyText = '';
-          for (var bi = parts.length - 1; bi >= 0; bi--) {
-            if (parts[bi].content && parts[bi].content.trim()) { bodyText = parts[bi].content; break; }
-          }
-          var bodyHtml = bodyText ? renderMarkdown(bodyText) : '';
-          var lastPart = parts[parts.length - 1];
-          var typing = (W.AIAssistant && W.AIAssistant._typing && lastPart === conv.messages[conv.messages.length - 1])
-            ? '<span class="aa-typing"><i></i><i></i><i></i></span>' : '';
-          html += '<div class="aa-msg assistant"><div class="aa-bubble">' + thinkHtml + toolHtml + bodyHtml + typing + '</div></div>';
+          html += '<div class="aa-msg assistant"><div class="aa-bubble">' + renderAssistantBody(g, conv, shotMap) + '</div></div>';
         }
       });
       msgs.innerHTML = html;
@@ -1852,8 +1951,8 @@
         persist(); renderMessages();
 
         streamChat(payload, cfg,
-          function (partial) { placeholder.content = partial; renderMessages(); },
-          function (r) { placeholder.reasoning = r; renderMessages(); }
+          function (partial) { placeholder.content = partial; renderMessages(true); },
+          function (r) { placeholder.reasoning = r; renderMessages(true); }
         ).then(function (res) {
           placeholder.content = res.content || placeholder.content;
           placeholder.reasoning = res.reasoning || placeholder.reasoning;
@@ -2129,7 +2228,18 @@
           toastMsg('拉取到 ' + ids.length + ' 个模型');
         }).catch(function (e) { toastMsg('拉取失败：' + e.message); });
     });
-    $('#s-inject').addEventListener('click', function () { this.classList.toggle('on'); });
+    $('#s-inject').addEventListener('click', function () {
+      this.classList.toggle('on');
+      $('#aa-autoread').className = 'aa-toggle' + (this.classList.contains('on') ? ' on' : '');
+    });
+    // 底部「读网页」快捷开关：与设置页双向同步，点击立即生效并持久化
+    $('#aa-autoread').addEventListener('click', function () {
+      this.classList.toggle('on');
+      var on = this.classList.contains('on');
+      $('#s-inject').className = 'aa-toggle' + (on ? ' on' : '');
+      var cfg = getConfig(); cfg.injectPage = on; saveConfig(cfg);
+      toastMsg(on ? '已开启自动注入网页内容' : '已关闭自动注入网页内容');
+    });
     $('#s-stream').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-websearch').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-compact').addEventListener('click', function () { this.classList.toggle('on'); });
