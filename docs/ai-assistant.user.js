@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.0
+// @version      2.5.1
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -27,7 +27,8 @@
  * - v2.4.3：内置 URL 转换器（AI 跳转含中文网址自动编码，不再手写错）；停止输出按钮（生成中发送键变停止键）；修复模拟点击从未真正触发点击事件的 bug
  * - v2.4.4：修复拖慢宿主网页加载的问题——KaTeX 改为按需懒加载 + 多 CDN 源回退 + 超时放弃，不再在页面加载阶段请求 jsdelivr（大陆访问挂起会推迟整页 load 事件）
  * - v2.4.5：自动注入网页内容改为「提问前 / 换页续接后先真实 tool call 一次 read_page」，结果落盘为标准对话历史；移除 pageSnapshot 避免覆盖注入内容
- * - v2.5.0：read_page 递归覆盖 Shadow DOM / 同源 iframe（修复 MSN 新闻读不出）；click_element 修复 target=_blank 新标签页不续接（Bing 搜索结果点不动）；新增 fetch_page / type_input / screenshot_page（长截图自动隐藏弹窗）；网页搜索可关闭；工具连续失败熔断；设置拆分为基础/模型服务/搜索服务/上下文管理四板块
+ * - v2.5.0：read_page 递归覆盖 Shadow DOM / 同源 iframe（修复 MSN 新闻读不出）；click_element 修复 target=_blank 新标签页不续接（Bing 搜索结果点不动）；新增 fetch_page / type_input / screenshot_page（长截图自动隐藏弹窗）；网页搜索可关闭；设置拆分为基础/模型服务/搜索服务/上下文管理四板块
+ * - v2.5.1：工具失败由「强制移除 tools 硬熔断」改为「系统提示词软引导」——告知 AI 调用失败可能是正常现象，如实告诉用户即可，无需反复调用方法，不剥夺工具调用权
  */
 (function () {
   'use strict';
@@ -1361,6 +1362,7 @@
                  '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
                  '重要：你拥有完整的对话历史。开启「自动注入网页内容」时，每次提问前与每次换页续接后，系统都会先自动调用一次 read_page 并把当前网页内容作为工具结果永久记录在历史中；' +
                  '需要跨页面总结时，回顾历史中每一次 read_page 结果，不要遗漏任何一页，也不要把旧页内容误当成新页。' +
+                 '关于工具失败：调用失败有可能是正常现象（例如站点拦截跨域请求、元素不存在、页面无此功能、网络受限等），此时直接用自然语言如实告诉用户即可，不必反复用相同或其他方法调用工具重试，也不要为此消耗额外轮次。' +
                  (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
                  '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title
       }];
@@ -1620,7 +1622,6 @@
     /* 通用对话轮次（doSend 与新页面续接共用）：工具循环 + 导航续接打标 */
     function runRound(conv, cfg, startRounds) {
       var rounds = startRounds || 0, MAX = 30;
-      var failStreak = 0, toolBanned = false; // 失败熔断：连续失败禁止继续调工具，避免反复重试浪费 tk
       // 新任务开始：重置停止标志（上一轮的停止不应影响本次提问）
       GEN.aborted = false; GEN.ctrl = null;
       // 本次提问的轮次组 ID：同一提问下的所有中间轮与最终回答合并渲染为一个回答框
@@ -1646,20 +1647,13 @@
       }
       function roundInner() {
         var built = buildMessages(conv, cfg);
-        var msgs = built.messages;
-        // 失败熔断触发后：移除 tools 让模型无法再调用工具，并追加强提示直接基于已有信息回答
-        if (toolBanned) {
-          msgs = msgs.concat([{ role: 'user', content: '【系统提示】此前工具调用连续失败，请立即停止重试工具，直接基于已有的对话历史与信息给出最终回答；如信息不足，如实说明即可，不要再次调用工具。' }]);
-        }
         var payload = {
           model: cfg.model,
-          messages: msgs,
+          messages: built.messages,
+          tools: activeTools(cfg),
+          tool_choice: 'auto',
           stream: !!cfg.useStream
         };
-        if (!toolBanned) {
-          payload.tools = activeTools(cfg);
-          payload.tool_choice = 'auto';
-        }
         if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || 'medium';
         updateCtxDisplay(built.tokens);
 
@@ -1682,7 +1676,7 @@
             persist(); renderMessages();
             return;
           }
-          if (res.toolCalls && res.toolCalls.length && !toolBanned) {
+          if (res.toolCalls && res.toolCalls.length) {
             rounds++;
             // 保存原始 tool_calls：多轮/多页续接时重建上下文需要，否则 API 无法匹配 tool_call_id
             placeholder.apiToolCalls = res.toolCalls;
@@ -1709,19 +1703,14 @@
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
                 return executeTool(tc.function.name, args).then(function (result) {
-                  // 失败熔断：统计连续失败，避免 AI 因一次失败反复调用同一工具浪费 token
-                  var ok = true;
-                  try { ok = JSON.parse(result).success !== false; } catch (e) {}
-                  if (ok) failStreak = 0;
-                  else {
-                    failStreak++;
-                    if (failStreak >= 2) toolBanned = true;
-                    try {
-                      var jo = JSON.parse(result);
-                      jo.hint = '工具调用失败，请勿以相同方式反复重试；换其他工具或直接基于已有信息回答。';
+                  // 失败软引导：不剥夺工具调用权，只在失败结果里温和提示「可能是正常现象，告知用户即可」
+                  try {
+                    var jo = JSON.parse(result);
+                    if (jo && jo.success === false) {
+                      jo.hint = '调用失败有可能是正常现象（如站点拦截、元素不存在、网络受限等），如实告诉用户即可，无需再调用工具重试。';
                       result = JSON.stringify(jo);
-                    } catch (e2) {}
-                  }
+                    }
+                  } catch (e2) {}
                   conv.messages.push({ role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result });
                   placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
                   persist(); renderMessages();
@@ -1729,8 +1718,6 @@
               });
             });
             chain.then(function () {
-              // 熔断后仍进入下一轮，但已移除 tools 并附提示，模型只能产出最终回答
-              if (toolBanned) { round(); return; }
               if (hasNavTool) {
                 // 给页面导航留时间；若真正换页，本上下文销毁，由新页面 tryResume 接管
                 setTimeout(function () { round(); }, 1200);
