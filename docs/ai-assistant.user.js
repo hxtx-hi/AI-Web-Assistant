@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.4
+// @version      2.5.5
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -32,6 +32,7 @@
  * - v2.5.2：长截图改为多模态图片返回给 AI 查看（压缩 JPEG data URL 附在 tool 消息的 content 数组，模型可直接观察页面视觉排版）；UI 展开显示缩略图，token 估算排除 base64
  * - v2.5.3：截图删除 HTML 注释节点修复 wiki.biligame.com 等含 "--" 注释页的 SVG 解析失败，改为分段截图保持原宽可读；截图 base64 不落盘避免撑爆存储致插件不加载；resume 标记记录 fromUrl + pagehide/pageshow 守卫，修复手动返回原页再跳一次
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
+ * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  */
 (function () {
   'use strict';
@@ -584,16 +585,48 @@
     });
   }
 
-  /* 获取整页长截图：截图前临时隐藏 #aa-wrap（悬浮球+面板+设置弹窗），避免挡住网页，截完恢复。
-     返回压缩后的 JPEG data URL 作为多模态图片附在工具结果里，供支持视觉的 AI 直接「看」网页排版与内容。
-     关键：SVG foreignObject 内任何外链资源（图片 / 字体 / CSS url()）都会污染 canvas 导致 toDataURL 失败，
-     因此克隆时剥离所有外部资源，仅保留纯文本与内联样式，保证一定能导出。 */
+  /* 把跨域图片转成内联 data URL：SVG foreignObject 内任何外链资源都会污染 canvas 导致 toDataURL 失败，
+     而 data: 图片属于同源可信资源，可正常渲染并导出。借助油猴 GM_xmlhttpRequest 绕过跨域限制。 */
+  function fetchImageDataUrl(url) {
+    return new Promise(function (resolve) {
+      if (!url || !/^https?:\/\//i.test(url)) return resolve('');
+      var done = false;
+      function finish(d) { if (!done) { done = true; resolve(d || ''); } }
+      var timer = setTimeout(function () { finish(''); }, 7000);
+      function arrayBufferToBase64(buf) {
+        var bytes = new Uint8Array(buf), bin = '', step = 0x8000;
+        for (var i = 0; i < bytes.length; i += step) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+        }
+        return btoa(bin);
+      }
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET', url: url, responseType: 'arraybuffer', timeout: 6500,
+          onload: function (r) {
+            if (!r || r.status < 200 || r.status >= 400 || !r.response) return finish('');
+            try {
+              var ct = 'image/png';
+              var m = /content-type:\s*([^\r\n;]+)/i.exec(r.responseHeaders || '');
+              if (m && /^image\//i.test(m[1].trim())) ct = m[1].trim();
+              var b64 = arrayBufferToBase64(r.response);
+              if (b64.length > 1400000) return finish(''); // 单图过大跳过，避免撑爆 SVG
+              clearTimeout(timer);
+              finish('data:' + ct + ';base64,' + b64);
+            } catch (e) { finish(''); }
+          },
+          onerror: function () { finish(''); },
+          ontimeout: function () { finish(''); }
+        });
+      } catch (e) { finish(''); }
+    });
+  }
+
+  /* 获取整页长截图：把网页图片内联为 data URL 后，用 SVG foreignObject 渲染并分段导出 JPEG，
+     作为多模态图片附在工具结果里供 AI 直接「看」网页排版与插图。
+     AI 助手自身 UI 不通过隐藏原页面实现，而是直接从克隆 DOM 移除 #aa-wrap，避免动画未结束/样式被清导致面板混入。 */
   function captureLongScreenshot() {
     return new Promise(function (resolve) {
-      var wrap = document.getElementById('aa-wrap');
-      var prev = wrap ? wrap.style.display : '';
-      function restore() { try { if (wrap) wrap.style.display = prev; } catch (e) {} }
-      if (wrap) wrap.style.display = 'none';
       try {
         var w = Math.max(document.documentElement.scrollWidth || 0, document.body ? document.body.scrollWidth : 0, W.innerWidth || 390);
         var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, W.innerHeight || 844);
@@ -608,6 +641,26 @@
             }
           } catch (e) {}
         }
+        // 收集页面图片 URL（去重、限量），并发转成内联 data URL
+        var origImgs = document.querySelectorAll('img');
+        var urlList = [], seen = {};
+        for (var oi = 0; oi < origImgs.length; oi++) {
+          var raw = origImgs[oi].getAttribute('src') || origImgs[oi].getAttribute('data-src') || '';
+          if (!/^(https?:)?\/\//i.test(raw) && raw.indexOf('data:image/') !== 0) continue;
+          try { raw = new URL(raw, location.href).href; } catch (e) {}
+          if (seen[raw]) continue;
+          seen[raw] = 1; urlList.push(raw);
+          if (urlList.length >= 42) break;
+        }
+        var dataMap = {};
+        var tasks = [];
+        for (var ui = 0; ui < urlList.length; ui++) {
+          (function (u) {
+            if (u.indexOf('data:image/') === 0) { dataMap[u] = u; return; }
+            tasks.push(fetchImageDataUrl(u).then(function (d) { if (d) dataMap[u] = d; }));
+          })(urlList[ui]);
+        }
+        var loadPromise = tasks.length ? Promise.all(tasks) : Promise.resolve();
         var clone = document.documentElement.cloneNode(true);
         // 关键：必须把 AI 助手自身 UI 节点从克隆 DOM 中彻底移除，不能只靠行内 display:none。
         // 因为下方会清除所有行内 style（防外链 url 污染 canvas），会把 display:none 一并抹掉，
@@ -616,8 +669,8 @@
         for (var wi = 0; wi < cloneWraps.length; wi++) {
           try { if (cloneWraps[wi].parentNode) cloneWraps[wi].parentNode.removeChild(cloneWraps[wi]); } catch (e) {}
         }
-        // 剥离所有可能触发外部加载/污染 canvas 的元素
-        var junk = clone.querySelectorAll('script,link,img,iframe,video,audio,canvas,picture,source,object,embed,svg');
+        // 剥离其他可能触发外部加载/污染 canvas 的元素，但保留 img（随后替换为内联 data URL）
+        var junk = clone.querySelectorAll('script,link,iframe,video,audio,canvas,picture,source,object,embed,svg');
         for (var k = 0; k < junk.length; k++) junk[k].remove();
         // 去掉行内样式里的 url(...)
         var styled = clone.querySelectorAll('[style]');
@@ -638,60 +691,77 @@
         var st = document.createElement('style'); st.textContent = css;
         clone.insertBefore(st, clone.firstChild);
         clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
-        var xhtml = new XMLSerializer().serializeToString(clone);
-        // 兜底校验：若序列化结果仍非合法 XML，降级去掉 <style> 再试，避免整张截图失败
-        try {
-          var parsed = new DOMParser().parseFromString(xhtml, 'application/xml');
-          if (parsed.querySelector('parsererror')) {
-            if (st.parentNode) st.parentNode.removeChild(st);
-            xhtml = new XMLSerializer().serializeToString(clone);
-          }
-        } catch (e) {}
-        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
-          '<foreignObject width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
-        var svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-        var img = new Image();
-        img.onload = function () {
-          try {
-            var canvas = document.createElement('canvas');
-            canvas.width = w; canvas.height = h;
-            var ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
-            // 分段截图：保持原始宽度（文字清晰可读），按高度切为若干段，每段独立压缩；
-            // 避免把超长页整体等比缩小导致宽度只剩几十像素、AI 看不清字。
-            var SEG_H = 2200, MAX_SEG = 6, MAX_B64 = 900000;
-            var segCount = Math.min(MAX_SEG, Math.max(1, Math.ceil(h / SEG_H)));
-            var segH = Math.ceil(h / segCount);
-            var images = [];
-            for (var s = 0; s < segCount; s++) {
-              var sy = s * segH, sh = Math.min(segH, h - sy);
-              var sc = document.createElement('canvas');
-              sc.width = w; sc.height = sh;
-              sc.getContext('2d').drawImage(canvas, 0, sy, w, sh, 0, 0, w, sh);
-              var q = 0.74, d = '';
-              while (q >= 0.35) {
-                d = sc.toDataURL('image/jpeg', q);
-                if (d.length <= MAX_B64) break;
-                q -= 0.13;
-              }
-              images.push(d);
+        // 等待图片转成 data URL 后，再替换克隆里的 img 并渲染 SVG
+        loadPromise.then(function () {
+          var inlineCount = 0, totalB64 = 0;
+          var cloneImgs = clone.querySelectorAll('img');
+          for (var mi = 0; mi < cloneImgs.length; mi++) {
+            var el = cloneImgs[mi];
+            var usrc = el.getAttribute('src') || el.getAttribute('data-src') || '';
+            try { usrc = new URL(usrc, location.href).href; } catch (e) {}
+            var d = dataMap[usrc];
+            el.removeAttribute('srcset'); el.removeAttribute('sizes');
+            if (d && totalB64 + d.length < 3500000) {
+              el.setAttribute('src', d);
+              totalB64 += d.length; inlineCount++;
+            } else {
+              try { if (el.parentNode) el.parentNode.removeChild(el); } catch (e) {}
             }
-            restore();
-            resolve(JSON.stringify({
-              success: true, image: images[0], images: images, mime: 'image/jpeg', width: w, height: h,
-              segments: images.length, title: document.title, url: location.href,
-              note: '已生成整页长截图并分为 ' + images.length + ' 段（已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）。全部图片随本工具结果作为多模态内容提供给 AI 查看。'
-            }));
-          } catch (e2) {
-            restore();
-            resolve(JSON.stringify({ success: false, error: '截图导出失败：' + (e2 && e2.message || e2) }));
           }
-        };
-        img.onerror = function () { restore(); resolve(JSON.stringify({ success: false, error: '截图渲染失败（页面结构过于复杂）' })); };
-        setTimeout(function () { if (img.src) { img.onload = img.onerror = null; restore(); resolve(JSON.stringify({ success: false, error: '截图超时' })); } }, 25000);
-        img.src = svgUrl;
-      } catch (e) { restore(); resolve(JSON.stringify({ success: false, error: '截图失败：' + (e && e.message || e) })); }
+          var xhtml = new XMLSerializer().serializeToString(clone);
+          // 兜底校验：若序列化结果仍非合法 XML，降级去掉 <style> 再试，避免整张截图失败
+          try {
+            var parsed = new DOMParser().parseFromString(xhtml, 'application/xml');
+            if (parsed.querySelector('parsererror')) {
+              if (st.parentNode) st.parentNode.removeChild(st);
+              xhtml = new XMLSerializer().serializeToString(clone);
+            }
+          } catch (e) {}
+          var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
+            '<foreignObject width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
+          // 必须用 data: URI 加载 SVG：含 foreignObject 的 SVG 用 Blob URL 会被浏览器视为跨域而污染 canvas
+          var svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var canvas = document.createElement('canvas');
+              canvas.width = w; canvas.height = h;
+              var ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+              // 分段截图：保持原始宽度（文字清晰可读），按高度切为若干段，每段独立压缩；
+              // 避免把超长页整体等比缩小导致宽度只剩几十像素、AI 看不清字。
+              var SEG_H = 2200, MAX_SEG = 6, MAX_B64 = 900000;
+              var segCount = Math.min(MAX_SEG, Math.max(1, Math.ceil(h / SEG_H)));
+              var segH = Math.ceil(h / segCount);
+              var images = [];
+              for (var s = 0; s < segCount; s++) {
+                var sy = s * segH, sh = Math.min(segH, h - sy);
+                var sc = document.createElement('canvas');
+                sc.width = w; sc.height = sh;
+                sc.getContext('2d').drawImage(canvas, 0, sy, w, sh, 0, 0, w, sh);
+                var q = 0.74, d = '';
+                while (q >= 0.35) {
+                  d = sc.toDataURL('image/jpeg', q);
+                  if (d.length <= MAX_B64) break;
+                  q -= 0.13;
+                }
+                images.push(d);
+              }
+              resolve(JSON.stringify({
+                success: true, image: images[0], images: images, mime: 'image/jpeg', width: w, height: h,
+                segments: images.length, inlineImages: inlineCount, title: document.title, url: location.href,
+                note: '已生成整页长截图并分为 ' + images.length + ' 段（已内联 ' + inlineCount + ' 张页面图片）。全部图片随本工具结果作为多模态内容提供给 AI 查看。'
+              }));
+            } catch (e2) {
+              resolve(JSON.stringify({ success: false, error: '截图导出失败：' + (e2 && e2.message || e2) }));
+            }
+          };
+          img.onerror = function () { resolve(JSON.stringify({ success: false, error: '截图渲染失败（页面结构过于复杂）' })); };
+          setTimeout(function () { if (img.src) { img.onload = img.onerror = null; resolve(JSON.stringify({ success: false, error: '截图超时' })); } }, 35000);
+          img.src = svgUrl;
+        });
+      } catch (e) { resolve(JSON.stringify({ success: false, error: '截图失败：' + (e && e.message || e) })); }
     });
   }
 
