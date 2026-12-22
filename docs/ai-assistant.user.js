@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.1
+// @version      2.5.2
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -29,6 +29,7 @@
  * - v2.4.5：自动注入网页内容改为「提问前 / 换页续接后先真实 tool call 一次 read_page」，结果落盘为标准对话历史；移除 pageSnapshot 避免覆盖注入内容
  * - v2.5.0：read_page 递归覆盖 Shadow DOM / 同源 iframe（修复 MSN 新闻读不出）；click_element 修复 target=_blank 新标签页不续接（Bing 搜索结果点不动）；新增 fetch_page / type_input / screenshot_page（长截图自动隐藏弹窗）；网页搜索可关闭；设置拆分为基础/模型服务/搜索服务/上下文管理四板块
  * - v2.5.1：工具失败由「强制移除 tools 硬熔断」改为「系统提示词软引导」——告知 AI 调用失败可能是正常现象，如实告诉用户即可，无需反复调用方法，不剥夺工具调用权
+ * - v2.5.2：长截图改为多模态图片返回给 AI 查看（压缩 JPEG data URL 附在 tool 消息的 content 数组，模型可直接观察页面视觉排版）；UI 展开显示缩略图，token 估算排除 base64
  */
 (function () {
   'use strict';
@@ -431,7 +432,7 @@
     } },
     { type: 'function', function: {
       name: 'screenshot_page',
-      description: '获取当前网页的长截图（整页 PNG）。截图时会自动临时隐藏 AI 助手弹窗，不遮挡页面内容，截图后自动恢复并将图片保存到本地下载。',
+      description: '获取当前网页的长截图（整页图像）。截图时会自动临时隐藏 AI 助手弹窗，不遮挡页面内容，截图后自动恢复；图片会直接作为多模态内容返回给你查看，适合需要观察页面视觉排版、图片、布局或 read_page 读不到内容时使用。',
       parameters: { type: 'object', properties: {} }
     } },
     { type: 'function', function: {
@@ -551,7 +552,8 @@
     });
   }
 
-  /* 获取整页长截图：截图前临时隐藏 #aa-wrap（悬浮球+面板+设置弹窗），避免挡住网页，截完恢复并下载 PNG。
+  /* 获取整页长截图：截图前临时隐藏 #aa-wrap（悬浮球+面板+设置弹窗），避免挡住网页，截完恢复。
+     返回压缩后的 JPEG data URL 作为多模态图片附在工具结果里，供支持视觉的 AI 直接「看」网页排版与内容。
      关键：SVG foreignObject 内任何外链资源（图片 / 字体 / CSS url()）都会污染 canvas 导致 toDataURL 失败，
      因此克隆时剥离所有外部资源，仅保留纯文本与内联样式，保证一定能导出。 */
   function captureLongScreenshot() {
@@ -598,14 +600,25 @@
             var ctx = canvas.getContext('2d');
             ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
             ctx.drawImage(img, 0, 0, w, h);
-            var dataUrl = canvas.toDataURL('image/png');
+            // 限制最大边长与体积，避免 base64 过大撑爆多模态请求与本地存储；逐级降质直到可接受
+            var MAX_EDGE = 4096, MAX_B64 = 1400000; // ~1.05MB 图片
+            var scale = Math.min(1, MAX_EDGE / Math.max(w, h));
+            var tw = Math.round(w * scale), th = Math.round(h * scale);
+            var outCanvas = document.createElement('canvas');
+            outCanvas.width = tw; outCanvas.height = th;
+            outCanvas.getContext('2d').drawImage(canvas, 0, 0, tw, th);
+            var q = 0.78, dataUrl = '';
+            while (q >= 0.35) {
+              dataUrl = outCanvas.toDataURL('image/jpeg', q);
+              if (dataUrl.length <= MAX_B64) break;
+              q -= 0.13;
+            }
             restore();
-            var a = document.createElement('a');
-            a.href = dataUrl; a.download = 'page-longshot-' + Date.now() + '.png';
-            (document.body || document.documentElement).appendChild(a);
-            try { a.click(); } catch (e) {}
-            setTimeout(function () { try { a.remove(); } catch (e) {} }, 1000);
-            resolve(JSON.stringify({ success: true, width: w, height: h, note: '已生成整页长截图并保存到下载（截图时已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）' }));
+            resolve(JSON.stringify({
+              success: true, image: dataUrl, mime: 'image/jpeg', width: tw, height: th,
+              title: document.title, url: location.href,
+              note: '已生成整页长截图（已临时隐藏 AI 弹窗；为兼容跨域页面，图片资源已省略）。图片随本工具结果作为多模态内容提供给 AI 查看。'
+            }));
           } catch (e2) {
             restore();
             resolve(JSON.stringify({ success: false, error: '截图导出失败：' + (e2 && e2.message || e2) }));
@@ -917,6 +930,7 @@
     '.aa-tooldetail{max-height:0;opacity:0;padding:0 10px;overflow:hidden;transition:max-height .32s cubic-bezier(.34,1.3,.5,1),opacity .22s ease,padding .32s cubic-bezier(.34,1.3,.5,1);}.aa-toolbar.open .aa-tooldetail{max-height:420px;opacity:1;padding:0 10px 8px;}' +
     '.aa-tooldetail .aa-titem{margin-top:6px;font-size:11px;color:var(--aa-c2-dark);}.aa-tooldetail .aa-titem b{color:var(--aa-c2-dark);}' +
     '.aa-tooldetail pre{margin:3px 0 0;white-space:pre-wrap;word-break:break-all;background:rgba(255,255,255,.75);padding:6px;border-radius:6px;max-height:160px;overflow:auto;font-size:11px;}' +
+    '.aa-tooldetail .aa-shot{display:block;max-width:100%;max-height:220px;object-fit:contain;margin:6px 0 2px;border-radius:8px;border:1px solid rgba(0,0,0,.08);background:#fff;}' +
     '.aa-tomb{color:#9aa0a6;font-style:italic;}.aa-tomb .aa-ti{color:#e0703a;font-style:normal;font-weight:600;}' +
     '.aa-sumcard{background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.08),rgba(var(--aa-c2-rgb),.08));border:1px dashed rgba(var(--aa-c1-rgb),.4);border-radius:10px;padding:8px 10px;font-size:12px;}' +
     '.aa-sumcard .aa-sumhead{font-weight:600;color:var(--aa-c2-dark);font-size:12px;margin-bottom:4px;}' +
@@ -1269,6 +1283,9 @@
           var parts = g.parts;
           var tools = [];
           parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
+          // tool_call_id -> 截图 data URL 映射（图片只存一份在 tool 消息，UI 展开时取来显示缩略图）
+          var shotMap = {};
+          conv.messages.forEach(function (m) { if (m.role === 'tool' && m.image && m.tool_call_id) shotMap[m.tool_call_id] = m.image; });
           var toolHtml = '';
           if (tools.length) {
             var rows = tools.map(function (t) {
@@ -1280,7 +1297,9 @@
                   esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
               }
               try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
-              return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre></div>';
+              var shot = shotMap[t.toolCallId];
+              var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
+              return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
             }).join('');
             toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
               var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
@@ -1354,6 +1373,24 @@
 
     /* 粗估 token 数：中英混合按 字符数/1.8 估算 */
     function estimateTk(s) { return Math.ceil((s || '').length / 1.8); }
+    /* 单条消息 token 估算：图片 base64 不计入字符数，按每张固定 ~1200 tk 估（视觉 token 常见量级），
+       否则一张长截图会被误算成几十万 token 触发错误的上下文压缩/截断 */
+    function estimMsgTk(m) {
+      if (!m) return 0;
+      if (Array.isArray(m.content)) {
+        var c = {};
+        for (var k in m) c[k] = (k === 'content') ? m.content.map(function (p) {
+          return (p && p.type === 'image_url') ? { type: 'image_url' } : p;
+        }) : m[k];
+        return estimateTk(JSON.stringify(c)) + 1200 * m.content.filter(function (p) { return p && p.type === 'image_url'; }).length;
+      }
+      if (m.image) {
+        var c2 = {};
+        for (var k2 in m) if (k2 !== 'image') c2[k2] = m[k2];
+        return estimateTk(JSON.stringify(c2)) + 1200;
+      }
+      return estimateTk(JSON.stringify(m));
+    }
 
     function buildMessages(conv, cfg) {
       var out = [{
@@ -1378,24 +1415,34 @@
           if (m.apiToolCalls && m.apiToolCalls.length) am.tool_calls = m.apiToolCalls;
           out.push(am);
         }
-        else if (m.role === 'tool') out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' });
+        else if (m.role === 'tool') {
+          var tm = { role: 'tool', tool_call_id: m.tool_call_id, content: m.content || '' };
+          // 多模态：截图作为 image_url 附在 tool 消息 content 数组中，供支持视觉的模型直接查看
+          if (m.image) {
+            tm.content = [
+              { type: 'text', text: m.content || '' },
+              { type: 'image_url', image_url: { url: m.image } }
+            ];
+          }
+          out.push(tm);
+        }
       });
 
       // —— 上下文预算管理：多次跳转后历史工具结果会快速膨胀，超预算时从最旧的开始截断（预算可在设置中自定义） ——
       var KEEP_TAIL = 6, total = 0;
       var BUDGET = ctxParams(cfg).budget;
-      var costs = out.map(function (m) { var c = estimateTk(JSON.stringify(m)); total += c; return c; });
+      var costs = out.map(function (m) { var c = estimMsgTk(m); total += c; return c; });
       if (total > BUDGET) {
         for (var i = 1; i < out.length - KEEP_TAIL && total > BUDGET; i++) {
           var m2 = out[i];
-          if (m2.role === 'tool' && m2.content && m2.content.length > 2000) {
+          if (m2.role === 'tool' && typeof m2.content === 'string' && m2.content.length > 2000) {
             total -= costs[i];
             m2.content = m2.content.slice(0, 1500) + '\n…（早期工具结果已截断以控制上下文长度）';
-            costs[i] = estimateTk(m2.content); total += costs[i];
+            costs[i] = estimMsgTk(m2); total += costs[i];
           } else if (m2.role === 'assistant' && !m2.tool_calls && m2.content && m2.content.length > 2000) {
             total -= costs[i];
             m2.content = m2.content.slice(0, 1500) + '\n…（早期回答已截断）';
-            costs[i] = estimateTk(m2.content); total += costs[i];
+            costs[i] = estimMsgTk(m2); total += costs[i];
           }
         }
       }
@@ -1424,7 +1471,7 @@
 
     function estimateConvTk(conv, cfg) {
       var total = 500;
-      conv.messages.forEach(function (m) { total += estimateTk(JSON.stringify(m)); });
+      conv.messages.forEach(function (m) { total += estimMsgTk(m); });
       return total;
     }
 
@@ -1443,7 +1490,7 @@
       var cut = u > PROTECT_TAIL ? u : PROTECT_TAIL;
       if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
       var olds = conv.messages.slice(0, cut);
-      var oldTk = olds.reduce(function (s, m) { return s + estimateTk(JSON.stringify(m)); }, 0);
+      var oldTk = olds.reduce(function (s, m) { return s + estimMsgTk(m); }, 0);
       if (oldTk < ctxParams(cfg).compactAt * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
 
       var lines = olds.map(function (m) {
@@ -1486,6 +1533,7 @@
       conv.crematorium.push({ recallId: recallId, name: m.name, content: m.content, ts: Date.now() });
       m.content = JSON.stringify({ tombstone: true, recallId: recallId, tool: m.name, reason: reason, chars: (m.content || '').length });
       m.tombstone = true;
+      delete m.image; // 焚化时一并释放截图 base64，避免墓碑仍携带大图
       // 同步更新所属 assistant 消息的 tools 显示副本，保持界面一致
       conv.messages.forEach(function (am) {
         if (am.role !== 'assistant' || !am.tools) return;
@@ -1703,15 +1751,26 @@
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
                 return executeTool(tc.function.name, args).then(function (result) {
-                  // 失败软引导：不剥夺工具调用权，只在失败结果里温和提示「可能是正常现象，告知用户即可」
+                  // 长截图：把 base64 图片拆到独立 image 字段，content 只留纯文本，避免污染 UI / token 估算
+                  var imgData = null;
                   try {
                     var jo = JSON.parse(result);
+                    if (jo && jo.image) {
+                      imgData = jo.image;
+                      delete jo.image;
+                      jo.imageAttached = true;
+                      result = JSON.stringify(jo);
+                    }
+                    // 失败软引导：不剥夺工具调用权，只在失败结果里温和提示「可能是正常现象，告知用户即可」
                     if (jo && jo.success === false) {
                       jo.hint = '调用失败有可能是正常现象（如站点拦截、元素不存在、网络受限等），如实告诉用户即可，无需再调用工具重试。';
                       result = JSON.stringify(jo);
                     }
                   } catch (e2) {}
-                  conv.messages.push({ role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result });
+                  var tm = { role: 'tool', name: tc.function.name, tool_call_id: tc.id, content: result };
+                  if (imgData) tm.image = imgData;
+                  conv.messages.push(tm);
+                  // tools 显示副本不重复存 base64，UI 渲染截图缩略图时按 tool_call_id 从 tool 消息取
                   placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
                   persist(); renderMessages();
                 });
