@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.6
+// @version      2.5.7
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.5.7：修复长上下文界面卡顿——持久化改为 180ms 防抖 + 关键点强制落盘（避免每个工具结果全量双写 GM/localStorage）；已定稿历史消息缓存渲染 HTML + 前缀 DOM 复用（只重建变化部分）；工具详情与截图 base64 改为展开时按需生成；流式增量按帧节流；Markdown 列表正则改线性扫描消除 O(n²) 回溯
  */
 (function () {
   'use strict';
@@ -188,12 +189,27 @@
     for (var i = 0; i < conversations.length; i++) if (conversations[i].id === currentId) return conversations[i];
     return conversations[0];
   }
-  function persist() { saveConversations(conversations); Store.set('currentId', currentId); }
+  /* 持久化防抖：工具循环 / 流式轮次里每个工具结果都会调用 persist()，上下文长时
+     每次全量 JSON 序列化 + GM/localStorage 双写会同步阻塞主线程造成界面卡顿。
+     合并为一帧后的单次写入，并在页面离开、跳转续接、停止生成等关键点强制 flush。 */
+  var _persistTimer = null, _persistDirty = false;
+  function flushPersist() {
+    if (_persistTimer) { clearTimeout(_persistTimer); _persistTimer = null; }
+    if (!_persistDirty) return;
+    _persistDirty = false;
+    saveConversations(conversations);
+    Store.set('currentId', currentId);
+  }
+  function persist() {
+    _persistDirty = true;
+    if (_persistTimer) return;
+    _persistTimer = setTimeout(flushPersist, 180);
+  }
 
   /* 页面实例守卫：pagehide（含进入 bfcache）后本页所有挂起的跳转/续接定时器一律作废，
      避免用户手动返回原页时，旧页残留的 setTimeout 重放导致「再跳一次」循环。 */
   var LEAVING = false;
-  W.addEventListener('pagehide', function () { LEAVING = true; });
+  W.addEventListener('pagehide', function () { LEAVING = true; flushPersist(); });
   W.addEventListener('pageshow', function (e) {
     if (e.persisted) {
       // 从 bfcache 恢复（多为浏览器后退）：本页重新可用，但用户主动离开过，
@@ -1058,7 +1074,16 @@
     html = html.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+?)\*/g, '$1<em>$2</em>');
     html = html.replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>');
     html = html.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>').replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>');
-    html = html.replace(/(<li>[\s\S]*?<\/li>)(?!([\s\S]*?)<li>)/g, '<ul>$1</ul>');
+    // 连续 <li> 行合并进单个 <ul>：线性扫描，避免旧正则在长列表/长回答上 O(n²) 回溯卡死
+    var _lines = html.split('\n'), _out = [], _inUl = false;
+    for (var _li = 0; _li < _lines.length; _li++) {
+      var _isLi = /^\s*<li>/.test(_lines[_li]);
+      if (_isLi && !_inUl) { _out.push('<ul>'); _inUl = true; }
+      else if (!_isLi && _inUl) { _out.push('</ul>'); _inUl = false; }
+      _out.push(_lines[_li]);
+    }
+    if (_inUl) _out.push('</ul>');
+    html = _out.join('\n');
     html = html.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
     html = html.replace(/^\s*---+\s*$/gm, '<hr>');
     html = html.replace(/\n/g, '<br>');
@@ -1479,7 +1504,9 @@
       return groups;
     }
     // tool_call_id -> 截图 data URL 映射（图片只存一份在 tool 消息，UI 展开时取来显示缩略图）
+    var _shotMapCache = { len: -1, map: {} };
     function buildShotMap(conv) {
+      if (_shotMapCache.len === conv.messages.length) return _shotMapCache.map;
       var shotMap = {};
       conv.messages.forEach(function (m) {
         if (m.role === 'tool' && m.tool_call_id) {
@@ -1487,40 +1514,56 @@
           if (im) shotMap[m.tool_call_id] = im;
         }
       });
+      _shotMapCache = { len: conv.messages.length, map: shotMap };
       return shotMap;
+    }
+    // 工具详情数据按需渲染：折叠状态下不再把整段网页正文 JSON 与截图 base64 塞进 innerHTML
+    var _barSeq = 0, _toolData = {}, _renderEpoch = 1;
+    function renderToolRows(tools, shotMap) {
+      return tools.map(function (t) {
+        var body = t.content || '';
+        var tomb = null;
+        try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
+        if (tomb) {
+          return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
+            esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
+        }
+        try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
+        var shot = shotMap[t.toolCallId];
+        var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
+        return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
+      }).join('');
+    }
+    function fillToolDetail(bar) {
+      if (!bar || bar.getAttribute('data-filled') === '1') return;
+      var slot = bar.querySelector('.aa-tooldetail');
+      var d = _toolData[bar.getAttribute('data-bar')];
+      if (slot && d) slot.innerHTML = renderToolRows(d.tools, d.shotMap);
+      bar.setAttribute('data-filled', '1');
     }
     function renderAssistantBody(g, conv, shotMap) {
       var parts = g.parts;
+      var anchor = parts[0];
+      var barId = anchor._barId || (anchor._barId = 'tb' + (++_barSeq));
       var tools = [];
       parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
       var toolHtml = '';
       if (tools.length) {
-        var rows = tools.map(function (t) {
-          var body = t.content || '';
-          var tomb = null;
-          try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
-          if (tomb) {
-            return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
-              esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
-          }
-          try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
-          var shot = shotMap[t.toolCallId];
-          var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
-          return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
-        }).join('');
-        toolHtml = '<div class="aa-toolbar"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + tools.map(function (t) {
+        _toolData[barId] = { tools: tools, shotMap: shotMap };
+        var label = tools.map(function (t) {
           var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
           return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
-        }).join('、') + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail">' + rows + '</div></div>';
+        }).join('、');
+        toolHtml = '<div class="aa-toolbar" data-bar="' + barId + '"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail"></div></div>';
       }
       // 思考行：取组内第一个带思考标记的消息
       var thinkSrc = null;
       for (var ti = 0; ti < parts.length; ti++) { if (parts[ti].think) { thinkSrc = parts[ti]; break; } }
       var thinkHtml = '';
       if (thinkSrc) {
-        var label = thinkSrc.thinking ? '思考中…' : '已思考';
+        var label2 = thinkSrc.thinking ? '思考中…' : '已思考';
         var detail = thinkSrc.reasoning ? esc(thinkSrc.reasoning) : (thinkSrc.thinking ? '正在分析这个问题…' : '（无思考过程记录）');
-        thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
+        thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label2 + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
       }
       // 正文：取组内最后一个非空 content（最终回答）
       var bodyText = '';
@@ -1533,10 +1576,51 @@
         ? '<span class="aa-typing"><i></i><i></i><i></i></span>' : '';
       return thinkHtml + toolHtml + bodyHtml + typing;
     }
+    // 已定稿的历史组 HTML 缓存：上下文长时避免每次全量渲染都重复做 Markdown / JSON 解析
+    function groupSig(g) {
+      var s = _renderEpoch + '|' + g.type + '|';
+      if (g.type === 'asst') {
+        for (var i = 0; i < g.parts.length; i++) {
+          var p = g.parts[i];
+          s += (p.content ? p.content.length + ':' + p.content.slice(0, 32) : '') + '~' +
+               (p.reasoning ? p.reasoning.length : 0) + '~' + (p.thinking ? 1 : 0) + '~';
+          if (p.tools) for (var j = 0; j < p.tools.length; j++) s += (p.tools[j].content ? p.tools[j].content.length : 0) + ';';
+        }
+      } else if (g.m) {
+        s += (g.m.content ? g.m.content.length + ':' + g.m.content.slice(0, 32) : '') + '~' + (g.m.text ? g.m.text.length : 0);
+      }
+      return s;
+    }
+    var _openBarIds = {};
+    function renderGroupHtml(g, conv, shotMap, cacheable) {
+      var anchor = g.type === 'asst' ? g.parts[0] : g.m;
+      var sig = cacheable && anchor ? groupSig(g) : '';
+      if (sig && anchor._gsig === sig && anchor._ghtml != null) return { sig: sig, html: anchor._ghtml };
+      var inner;
+      var attr = sig ? ' data-gsig="' + esc(sig) + '"' : '';
+      if (g.type === 'user') inner = '<div class="aa-msg user"' + attr + '><div class="aa-bubble">' + esc(g.m.content) + '</div></div>';
+      else if (g.type === 'summary') {
+        var sm = g.m;
+        inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(sm.text || '') + '</div></div></div></div>';
+      } else inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble">' + renderAssistantBody(g, conv, shotMap) + '</div></div>';
+      if (sig && anchor) { anchor._gsig = sig; anchor._ghtml = inner; }
+      return { sig: sig, html: inner };
+    }
+    // 流式增量节流：同一帧内多个 chunk 合并为一次 DOM 更新
+    var _fastQueued = false, _fastPending = false;
+    function queueFastRender() {
+      if (_fastQueued) { _fastPending = true; return; }
+      _fastQueued = true;
+      requestAnimationFrame(function () {
+        _fastQueued = false;
+        renderMessages(true);
+        if (_fastPending) { _fastPending = false; queueFastRender(); }
+      });
+    }
     function renderMessages(fast) {
       var conv = currentConv();
       var groups = buildGroups(conv);
-      // 流式增量：每个 token 只更新最后一个回答框，不重建整段历史、不重复格式化旧工具结果（卡顿主因）
+      // 流式增量：每个 token 只更新最后一个回答框，不重建整段历史
       if (fast) {
         var lastBubble = msgs.querySelector('.aa-msg.assistant:last-child .aa-bubble');
         var lastG = groups[groups.length - 1];
@@ -1544,41 +1628,59 @@
           var openTool = !!lastBubble.querySelector('.aa-toolbar.open');
           var openThink = !!lastBubble.querySelector('.aa-think.open');
           lastBubble.innerHTML = renderAssistantBody(lastG, conv, buildShotMap(conv));
-          if (openTool) { var tb = lastBubble.querySelector('.aa-toolbar'); if (tb) tb.classList.add('open'); }
+          if (openTool) { var tb = lastBubble.querySelector('.aa-toolbar'); if (tb) { tb.classList.add('open'); fillToolDetail(tb); _openBarIds[tb.getAttribute('data-bar')] = true; } }
           if (openThink) { var th = lastBubble.querySelector('.aa-think'); if (th) th.classList.add('open'); }
           msgs.scrollTop = msgs.scrollHeight;
-          if (_needsKatex) { _needsKatex = false; loadKatex(function (ok) { if (ok) renderMessages(); }); }
+          if (_needsKatex) { _needsKatex = false; loadKatex(function (ok) { if (ok) { _renderEpoch++; renderMessages(); } }); }
           return;
         }
       }
-      var html = '';
-      if (!conv.messages.length) {
-        html = '<div class="aa-msg assistant"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>';
-      }
       var shotMap = buildShotMap(conv);
-      groups.forEach(function (g) {
-        if (g.type === 'user') {
-          html += '<div class="aa-msg user"><div class="aa-bubble">' + esc(g.m.content) + '</div></div>';
-        } else if (g.type === 'summary') {
-          var sm = g.m;
-          html += '<div class="aa-msg assistant"><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(sm.text || '') + '</div></div></div></div>';
-        } else if (g.type === 'asst') {
-          html += '<div class="aa-msg assistant"><div class="aa-bubble">' + renderAssistantBody(g, conv, shotMap) + '</div></div>';
+      var typingOn = !!(W.AIAssistant && W.AIAssistant._typing);
+      var items = [];
+      if (!conv.messages.length) {
+        items.push({ sig: 'welcome', html: '<div class="aa-msg assistant" data-gsig="welcome"><div class="aa-bubble">你好，我是网页 AI 助手。我能读取当前网页、模拟点击、跳转页面，或用 Exa 免费搜索联网。回答支持 Markdown 与公式，默认开启思考，可在底部调整深度。</div></div>' });
+      } else {
+        for (var gi = 0; gi < groups.length; gi++) {
+          var g = groups[gi];
+          // 最后一组在生成中可能变化，不缓存；其余已定稿组命中缓存直接拼接
+          var cacheable = gi < groups.length - 1 || !typingOn;
+          items.push(renderGroupHtml(g, conv, shotMap, cacheable));
         }
+      }
+      // 前缀 DOM 复用：与现有节点逐项比对 data-gsig，只重建从首个变化处开始的部分，
+      // 上下文长时无需每次都销毁重建整棵消息树（避免上千 DOM 节点与滚动位置抖动）
+      var oldNodes = msgs.children, prefix = 0;
+      while (prefix < items.length && prefix < oldNodes.length &&
+             items[prefix].sig && oldNodes[prefix].getAttribute('data-gsig') === items[prefix].sig) prefix++;
+      if (prefix !== oldNodes.length || prefix !== items.length) {
+        while (msgs.children.length > prefix) msgs.removeChild(msgs.lastChild);
+        var tail = '';
+        for (var ti = prefix; ti < items.length; ti++) tail += items[ti].html;
+        if (tail) msgs.insertAdjacentHTML('beforeend', tail);
+      }
+      // 恢复当前已展开的工具详情（按需生成）
+      msgs.querySelectorAll('.aa-toolbar').forEach(function (bar) {
+        var bid = bar.getAttribute('data-bar');
+        if (_openBarIds[bid]) { bar.classList.add('open'); fillToolDetail(bar); }
       });
-      msgs.innerHTML = html;
       msgs.scrollTop = msgs.scrollHeight;
       // 懒加载公式引擎：仅在真的渲染到了公式且 KaTeX 未就绪时触发，加载成功后重渲染一次
       if (_needsKatex) {
         _needsKatex = false;
-        loadKatex(function (ok) { if (ok) renderMessages(); });
+        loadKatex(function (ok) { if (ok) { _renderEpoch++; renderMessages(); } });
       }
     }
 
     // 工具条 / 思考行展开收起（事件委托）
     msgs.addEventListener('click', function (e) {
       var t = e.target.closest('[data-tool-toggle]');
-      if (t) { t.parentNode.classList.toggle('open'); return; }
+      if (t) {
+        var bar = t.parentNode, bid = bar.getAttribute('data-bar');
+        fillToolDetail(bar); bar.classList.toggle('open');
+        _openBarIds[bid] = bar.classList.contains('open');
+        return;
+      }
       var th = e.target.closest('[data-think-toggle]');
       if (th) { th.parentNode.classList.toggle('open'); return; }
     });
@@ -1607,6 +1709,7 @@
     function stopGenerate() {
       GEN.aborted = true;
       try { if (GEN.ctrl) GEN.ctrl.abort(); } catch (e) {}
+      flushPersist();
       toastMsg('已停止输出');
     }
 
@@ -1885,7 +1988,7 @@
       });
       var mark = Store.get('resume', null);
       if (mark && mark.convId === conv.id) Store.set('resume', null);
-      if (changed) persist();
+      if (changed) flushPersist();
     }
 
     /* 自动注入网页内容（新机制）：先真实 tool call 一次 read_page，把网页内容作为标准
@@ -1951,8 +2054,8 @@
         persist(); renderMessages();
 
         streamChat(payload, cfg,
-          function (partial) { placeholder.content = partial; renderMessages(true); },
-          function (r) { placeholder.reasoning = r; renderMessages(true); }
+          function (partial) { placeholder.content = partial; queueFastRender(); },
+          function (r) { placeholder.reasoning = r; queueFastRender(); }
         ).then(function (res) {
           placeholder.content = res.content || placeholder.content;
           placeholder.reasoning = res.reasoning || placeholder.reasoning;
@@ -1988,6 +2091,7 @@
                   break;
                 }
               }
+              flushPersist(); // 换页前确保对话历史已落盘，供新页续接读取
               Store.set('resume', {
                 convId: conv.id,
                 panelOpen: !panel.classList.contains('hidden'),
