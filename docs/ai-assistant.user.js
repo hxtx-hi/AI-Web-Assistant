@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.3
+// @version      2.5.4
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -31,6 +31,7 @@
  * - v2.5.1：工具失败由「强制移除 tools 硬熔断」改为「系统提示词软引导」——告知 AI 调用失败可能是正常现象，如实告诉用户即可，无需反复调用方法，不剥夺工具调用权
  * - v2.5.2：长截图改为多模态图片返回给 AI 查看（压缩 JPEG data URL 附在 tool 消息的 content 数组，模型可直接观察页面视觉排版）；UI 展开显示缩略图，token 估算排除 base64
  * - v2.5.3：截图删除 HTML 注释节点修复 wiki.biligame.com 等含 "--" 注释页的 SVG 解析失败，改为分段截图保持原宽可读；截图 base64 不落盘避免撑爆存储致插件不加载；resume 标记记录 fromUrl + pagehide/pageshow 守卫，修复手动返回原页再跳一次
+ * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  */
 (function () {
   'use strict';
@@ -608,6 +609,13 @@
           } catch (e) {}
         }
         var clone = document.documentElement.cloneNode(true);
+        // 关键：必须把 AI 助手自身 UI 节点从克隆 DOM 中彻底移除，不能只靠行内 display:none。
+        // 因为下方会清除所有行内 style（防外链 url 污染 canvas），会把 display:none 一并抹掉，
+        // 导致移动端全屏半透明玻璃面板被重新渲染进截图，遮住网页并露出顶部 AI 对话。
+        var cloneWraps = clone.querySelectorAll('#aa-wrap');
+        for (var wi = 0; wi < cloneWraps.length; wi++) {
+          try { if (cloneWraps[wi].parentNode) cloneWraps[wi].parentNode.removeChild(cloneWraps[wi]); } catch (e) {}
+        }
         // 剥离所有可能触发外部加载/污染 canvas 的元素
         var junk = clone.querySelectorAll('script,link,img,iframe,video,audio,canvas,picture,source,object,embed,svg');
         for (var k = 0; k < junk.length; k++) junk[k].remove();
