@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.7
+// @version      2.5.8
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.5.8：设置弹窗改为固定尺寸白色弹层（手机底部弹出 / 桌面居中）+ 左侧导航 + 36×20 药丸开关（风格对齐 aichat，主题色仅作强调色）；删除设置页所有括号说明与冗余提示文案，取消/保存按钮合并为右上角 ✕ 保存并关闭；整体界面改为白色实底风格（面板/头部/消息区/输入区/抽屉），AI 气泡浅灰实底；修复设置 ✕ 图标无描边不可见的问题；关闭态面板/悬浮球挂 visibility:hidden 彻底移出合成层，渲染缓存 _ghtml/_gsig 不再随持久化落盘（空闲卡顿优化）
  * - v2.5.7：修复长上下文界面卡顿——持久化改为 180ms 防抖 + 关键点强制落盘（避免每个工具结果全量双写 GM/localStorage）；已定稿历史消息缓存渲染 HTML + 前缀 DOM 复用（只重建变化部分）；工具详情与截图 base64 改为展开时按需生成；流式增量按帧节流；Markdown 列表正则改线性扫描消除 O(n²) 回溯
  */
 (function () {
@@ -174,7 +175,8 @@
         crematorium: c.crematorium,
         messages: (c.messages || []).map(function (m) {
           var o = {};
-          for (var k in m) if (k !== 'image' && k !== 'images') o[k] = m[k];
+          // 剥离图片与运行期缓存字段（_ghtml/_gsig 渲染缓存可能达数 MB，落盘会拖慢序列化与启动解析）
+          for (var k in m) if (k !== 'image' && k !== 'images' && k.charAt(0) !== '_') o[k] = m[k];
           return o;
         })
       };
@@ -1124,27 +1126,30 @@
       '-webkit-text-fill-color:transparent;filter:drop-shadow(0 1px 2px rgba(var(--aa-c1-rgb),.35));pointer-events:none;}' +
     '#aa-fab:hover{box-shadow:0 8px 28px rgba(20,24,48,.28), inset 0 1px 0 rgba(255,255,255,.8);}' +
     '#aa-fab:active{cursor:grabbing;transform:scale(.92);}' +
-    '#aa-fab.hidden{opacity:0;transform:scale(.6);pointer-events:none;}' +
+    '#aa-fab.hidden{opacity:0;transform:scale(.6);pointer-events:none;visibility:hidden;transition:box-shadow .2s ease,transform .2s ease,opacity .2s ease,visibility 0s linear .21s;}' +
     /* 面板：液态玻璃白色透明 */
     '#aa-panel{position:absolute;right:0;bottom:68px;width:420px;height:680px;max-width:calc(100vw - 32px);max-height:calc(100vh - 120px);' +
-      'background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(30px) saturate(200%);backdrop-filter:blur(30px) saturate(200%);' +
-      'border:1px solid rgba(255,255,255,.75);box-shadow:0 16px 48px rgba(15,23,42,.24), inset 0 1px 0 rgba(255,255,255,.9);' +
-      'border-radius:18px;display:flex;flex-direction:column;overflow:hidden;transform-origin:bottom right;' +
+      'background:#fff;' +
+      'border:1px solid rgba(0,0,0,.05);box-shadow:0 16px 48px rgba(15,23,42,.18);' +
+      'border-radius:20px;display:flex;flex-direction:column;overflow:hidden;transform-origin:bottom right;' +
       'transition:transform .34s cubic-bezier(.34,1.3,.5,1),opacity .26s ease;z-index:2147483001;}' +
-    '#aa-panel.hidden{transform:scale(.85) translateY(24px);opacity:0;pointer-events:none;}' +
+    /* 关闭时延迟挂 visibility:hidden：动画播完彻底移出合成层，避免关闭后仍常驻全屏模糊重绘（空闲卡顿主因之一） */
+    '#aa-panel.hidden{transform:scale(.85) translateY(24px);opacity:0;pointer-events:none;visibility:hidden;' +
+      'transition:transform .34s cubic-bezier(.34,1.3,.5,1),opacity .26s ease,visibility 0s linear .27s;}' +
     '@media (max-width:600px){#aa-panel{position:fixed;inset:0;right:0;bottom:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;border:0;transform-origin:center;}#aa-panel.hidden{transform:translateY(100%);}}' +
-    '#aa-head{height:54px;min-height:54px;display:flex;align-items:center;gap:6px;padding:0 10px;background:rgba(255,255,255,.75);border-bottom:1px solid rgba(255,255,255,.8);border-radius:20px 20px 0 0;' +
+    '#aa-head{height:54px;min-height:54px;display:flex;align-items:center;gap:6px;padding:0 10px;background:#fff;border-bottom:1px solid rgba(0,0,0,.07);border-radius:20px 20px 0 0;' +
       'background:rgba(255,255,255,.45);border-bottom:1px solid rgba(255,255,255,.6);color:#374151;}' +
     '#aa-head .aa-title{font-size:16px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
     '#aa-ctx{font-size:10px;color:#6b7280;background:rgba(var(--aa-c1-rgb),.08);border:1px solid rgba(var(--aa-c1-rgb),.18);padding:2px 7px;border-radius:999px;white-space:nowrap;flex-shrink:0;}' +
     '#aa-ctx:empty{display:none;}' +
     '.aa-ib{width:34px;height:34px;border:0;background:transparent;color:#4b5563;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;}' +
     '.aa-ib:active{background:rgba(var(--aa-c1-rgb),.12);}.aa-ib svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
-    '#aa-msgs{flex:1;overflow-y:auto;padding:14px 12px;background:rgba(248,250,252,.35);-webkit-overflow-scrolling:touch;}' +
-    '.aa-msg{margin-bottom:14px;display:flex;flex-direction:column;}.aa-msg.user{align-items:flex-end;}.aa-msg.assistant{align-items:flex-start;}' +
+    '#aa-msgs{flex:1;overflow-y:auto;padding:14px 12px;background:#fff;-webkit-overflow-scrolling:touch;}' +
+    /* content-visibility:auto：视口外的历史消息跳过布局与绘制，长对话滚动/合成大幅减负 */
+    '.aa-msg{margin-bottom:14px;display:flex;flex-direction:column;content-visibility:auto;contain-intrinsic-size:auto 96px;}.aa-msg.user{align-items:flex-end;}.aa-msg.assistant{align-items:flex-start;}' +
     '.aa-bubble{max-width:90%;padding:10px 13px;border-radius:14px;font-size:14px;line-height:1.7;word-break:break-word;}' +
     '.aa-msg.user .aa-bubble{background:rgba(var(--aa-c1-rgb),.92);color:#fff;border-bottom-right-radius:4px;}' +
-    '.aa-msg.assistant .aa-bubble{background:rgba(255,255,255,.84);color:#1f2937;border:1px solid rgba(255,255,255,.85);border-bottom-left-radius:4px;width:100%;}' +
+    '.aa-msg.assistant .aa-bubble{background:#f7f8fa;color:#1f2937;border-bottom-left-radius:4px;width:100%;}' +
     '.aa-bubble h1,.aa-bubble h2,.aa-bubble h3{margin:8px 0 4px;font-size:15px;}.aa-bubble pre{background:rgba(15,23,42,.88);color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;font-size:12px;}' +
     '.aa-bubble code{background:rgba(241,245,249,.9);padding:1px 5px;border-radius:4px;font-size:13px;}.aa-bubble pre code{background:none;padding:0;}' +
     '.aa-bubble blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid rgba(var(--aa-border-rgb),.9);color:#6b7280;}.aa-bubble ul{margin:6px 0;padding-left:20px;}.aa-bubble a{color:var(--aa-c1);}' +
@@ -1169,56 +1174,62 @@
     '.aa-sumcard .aa-sumtext{color:var(--aa-muted,#6b7280);font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto;overscroll-behavior:contain;}' +
     '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
     '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
-    '#aa-inputbar{border-top:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.82);padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px;}' +
+    '#aa-inputbar{border-top:1px solid rgba(0,0,0,.07);background:#fff;padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px;}' +
     '.aa-ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}' +
     '.aa-sel{border:1px solid rgba(255,255,255,.8);border-radius:8px;padding:5px 7px;font-size:12px;background:rgba(255,255,255,.7);color:#374151;max-width:46%;font-family:inherit;}' +
-    '.aa-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#4b5563;cursor:pointer;background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.75);border-radius:8px;padding:5px 8px;}' +
-    '.aa-toggle.on{background:rgba(var(--aa-soft-rgb),.8);color:var(--aa-c1);}.aa-dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
+    '.aa-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#4b5563;cursor:pointer;background:#f1f3f5;border:0;border-radius:8px;padding:5px 8px;}' +
+    '.aa-toggle.on{background:rgba(var(--aa-c1-rgb),.14);color:var(--aa-c1);}.aa-dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
     '.aa-row{display:flex;gap:8px;align-items:flex-end;}' +
-    '#aa-input{flex:1;resize:none;border:1px solid rgba(255,255,255,.9);border-radius:12px;padding:9px 12px;font-size:14px;line-height:1.4;max-height:110px;min-height:40px;font-family:inherit;outline:none;background:rgba(255,255,255,.7);color:#1f2937;}' +
-    '#aa-input:focus{border-color:var(--aa-c1-light);}' +
+    '#aa-input{flex:1;resize:none;border:1px solid rgba(0,0,0,.08);border-radius:12px;padding:9px 12px;font-size:14px;line-height:1.4;max-height:110px;min-height:40px;font-family:inherit;outline:none;background:#f7f8fa;color:#1f2937;}' +
+    '#aa-input:focus{border-color:var(--aa-c1);background:#fff;}' +
     '#aa-send{width:42px;height:42px;flex:none;border:0;border-radius:12px;background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(var(--aa-c1-rgb),.3);}' +
     '#aa-send:disabled{opacity:.5;}#aa-send svg{width:20px;height:20px;fill:currentColor;}' +
     '#aa-drawer{position:absolute;inset:0;z-index:5;display:flex;transform:translateX(-100%);transition:transform .32s cubic-bezier(.34,1.3,.5,1);}' +
     '#aa-drawer.open{transform:translateX(0);}#aa-drawer .aa-mask{position:absolute;inset:0;background:rgba(15,23,42,.4);}' +
-    '#aa-drawer .aa-side{position:relative;width:82%;max-width:320px;height:100%;background:rgba(255,255,255,.96);display:flex;flex-direction:column;}' +
-    '.aa-side-head{padding:14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(255,255,255,.7);}.aa-side-head b{font-size:15px;flex:1;}' +
+    '#aa-drawer .aa-side{position:relative;width:82%;max-width:320px;height:100%;background:#fff;display:flex;flex-direction:column;}' +
+    '.aa-side-head{padding:14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(0,0,0,.07);}.aa-side-head b{font-size:15px;flex:1;}' +
     '.aa-new{border:0;background:var(--aa-c1);color:#fff;border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer;}' +
     '#aa-convlist{flex:1;overflow-y:auto;padding:8px;}' +
     '.aa-conv{display:flex;align-items:center;gap:8px;padding:11px 10px;border-radius:10px;cursor:pointer;margin-bottom:4px;}.aa-conv.active{background:rgba(var(--aa-soft-rgb),.8);}' +
     '.aa-conv .aa-ct{font-size:14px;color:#1f2937;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.aa-conv .aa-cd{font-size:11px;color:#9ca3af;}.aa-conv .aa-del{border:0;background:transparent;color:#9ca3af;font-size:16px;padding:2px 6px;cursor:pointer;}' +
-    '#aa-setmask{position:absolute;inset:0;z-index:9;background:rgba(15,23,42,.5);opacity:0;visibility:hidden;transition:opacity .26s ease,visibility .26s;display:flex;align-items:center;justify-content:center;padding:14px;}' +
-    '#aa-setmask.open{opacity:1;visibility:visible;}#aa-setmask.open .aa-set{transform:none;}.aa-set{width:100%;max-width:380px;background:rgba(255,255,255,.93);-webkit-backdrop-filter:blur(30px) saturate(200%);backdrop-filter:blur(30px) saturate(200%);border:1px solid rgba(255,255,255,.9);box-shadow:0 16px 48px rgba(15,23,42,.25);border-radius:16px;padding:16px;max-height:92%;overflow:auto;transform:translateY(22px) scale(.94);transition:transform .34s cubic-bezier(.34,1.35,.55,1);}' +
-    '.aa-set h3{margin:0;font-size:17px;}.aa-set-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 12px;}' +
-    '.aa-x{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:rgba(var(--aa-soft-rgb),.9);color:#374151;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
-    '.aa-x svg{width:15px;height:15px;stroke-width:2.4;}' +
-    '.aa-field{margin-bottom:10px;}.aa-field label{display:block;font-size:12px;color:#6b7280;margin-bottom:4px;}' +
-    '.aa-field input,.aa-field select{width:100%;border:1px solid rgba(255,255,255,.9);border-radius:9px;padding:9px 11px;font-size:14px;outline:none;font-family:inherit;background:rgba(255,255,255,.75);color:#1f2937;}' +
-    '.aa-field input:focus{border-color:var(--aa-c1-light);}.aa-sub{font-size:12px;font-weight:600;color:#374151;margin:14px 0 6px;border-top:1px solid rgba(255,255,255,.8);padding-top:10px;}' +
-    '.aa-chips{display:flex;flex-wrap:wrap;gap:6px;}.aa-chip{font-size:12px;background:rgba(243,244,246,.9);border-radius:16px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;color:#374151;}.aa-chip .x{cursor:pointer;color:#9ca3af;}' +
-    '.aa-btnline{display:flex;gap:8px;margin-top:8px;}.aa-btnline button{flex:1;padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.7);font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
-    '.aa-field.ctxnum{display:flex;gap:8px;}.aa-field.ctxnum label{flex:1;display:block;font-size:12px;color:#6b7280;margin-bottom:0;}.aa-field.ctxnum input{margin-top:4px;font-size:13px;padding:8px 10px;}.aa-subnote{font-size:11px;color:#9ca3af;line-height:1.5;margin:-2px 0 10px;}' +
-    '.aa-set-btns{display:flex;gap:10px;margin-top:14px;}.aa-set-btns button{flex:1;padding:11px;border-radius:10px;border:0;font-size:14px;cursor:pointer;}.aa-save{background:var(--aa-c1);color:#fff;}.aa-cancel{background:rgba(243,244,246,.9);color:#374151;}' +
-    '.aa-tabs{display:flex;gap:4px;background:rgba(255,255,255,.55);border-radius:10px;padding:4px;margin-bottom:12px;}' +
-    '.aa-tab{flex:1;text-align:center;padding:8px 4px;font-size:12px;font-weight:600;color:#6b7280;border-radius:8px;cursor:pointer;transition:background .2s,color .2s,transform .18s cubic-bezier(.34,1.5,.55,1);}' +
-    '.aa-tab.active{background:var(--aa-c1);color:#fff;box-shadow:0 2px 8px rgba(var(--aa-c1-rgb),.3);}' +
-    '.aa-tab:active{transform:scale(.94);}' +
+    /* 设置弹窗：固定尺寸白色弹层 + 左侧导航 + 行式布局 + 药丸开关（风格对齐 aichat） */
+    '#aa-setmask{position:absolute;inset:0;z-index:9;background:rgba(0,0,0,.36);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);opacity:0;visibility:hidden;transition:opacity .24s ease,visibility .24s;display:flex;align-items:center;justify-content:center;padding:14px;}' +
+    '#aa-setmask.open{opacity:1;visibility:visible;}#aa-setmask.open .aa-set{transform:none;}' +
+    '.aa-set{width:340px;height:470px;max-width:calc(100vw - 28px);max-height:88%;background:#fff;border-radius:20px;box-shadow:0 18px 56px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;transform:scale(.95);transition:transform .3s cubic-bezier(.34,1.3,.5,1);}' +
+    '@media (max-width:600px){.aa-set{width:100%;max-width:none;height:78%;max-height:none;border-radius:20px 20px 0 0;align-self:flex-end;transform:translateY(100%);transition:transform .34s cubic-bezier(.34,1.25,.5,1);}#aa-setmask{padding:0;align-items:flex-end;}}' +
+    '.aa-set h3{margin:0;font-size:16px;font-weight:600;color:#0f1115;}.aa-set-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 10px;flex-shrink:0;}' +
+    '.aa-setmain{flex:1;display:flex;min-height:0;}' +
+    '.aa-nav{width:86px;flex:none;display:flex;flex-direction:column;gap:4px;padding:2px 0 0 12px;}' +
+    '.aa-navitem{padding:9px 10px;font-size:13px;color:#4b5563;border-radius:10px;cursor:pointer;user-select:none;}' +
+    '.aa-navitem.active{background:rgba(15,23,42,.06);color:#0f1115;font-weight:600;}' +
+    '.aa-panewrap{flex:1;min-width:0;overflow-y:auto;padding:2px 16px 14px 14px;}' +
+    '.aa-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-bottom:1px solid rgba(0,0,0,.06);font-size:14px;color:#0f1115;}.aa-row>span{flex:1;min-width:0;}' +
+    '.aa-switch{flex:none;width:36px;height:20px;border-radius:10px;border:0;padding:0;background:#d5d8e0;position:relative;cursor:pointer;transition:background 180ms cubic-bezier(.16,1,.3,1);}' +
+    '.aa-switch .aa-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform 180ms cubic-bezier(.16,1,.3,1);}' +
+    '.aa-switch.on{background:var(--aa-c1);}.aa-switch.on .aa-knob{transform:translateX(16px);}' +
+    '.aa-x{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:#f1f3f5;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
+    '.aa-x svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;}' +
+    '.aa-field{margin-bottom:12px;}.aa-field label{display:block;font-size:13px;color:#0f1115;margin-bottom:6px;}' +
+    '.aa-field input,.aa-field select{width:100%;border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:9px 11px;font-size:14px;outline:none;font-family:inherit;background:#fff;color:#0f1115;}' +
+    '.aa-field input:focus,.aa-field select:focus{border-color:var(--aa-c1);}.aa-sub{font-size:13px;font-weight:600;color:#0f1115;margin:14px 0 8px;border-top:1px solid rgba(0,0,0,.06);padding-top:12px;}' +
+    '.aa-chips{display:flex;flex-wrap:wrap;gap:6px;}.aa-chip{font-size:12px;background:#f1f3f5;border-radius:16px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;color:#374151;}.aa-chip .x{cursor:pointer;color:#9ca3af;}' +
+    '.aa-btnline{display:flex;gap:8px;margin-top:10px;}.aa-btnline button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(0,0,0,.1);background:#fff;font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
+    '.aa-field.ctxnum{display:flex;gap:8px;}.aa-field.ctxnum label{flex:1;display:block;font-size:13px;color:#0f1115;margin-bottom:0;}.aa-field.ctxnum input{margin-top:5px;font-size:13px;padding:8px 10px;}' +
     '.aa-tabpane{display:none;}.aa-tabpane.active{display:block;animation:aaFadeIn .22s ease;}' +
     '@keyframes aaFadeIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}' +
-    '.aa-hint{font-size:11px;color:#9ca3af;line-height:1.6;margin-top:10px;}' +
     '#aa-toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:rgba(17,24,39,.9);color:#fff;font-size:13px;padding:8px 14px;border-radius:20px;opacity:0;transform:translateX(-50%) translateY(8px);transition:opacity .24s ease,transform .3s cubic-bezier(.34,1.3,.5,1);pointer-events:none;z-index:20;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;}' +
     '#aa-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}' +
     /* 滚动穿透防护：面板内滚动容器隔离滚动链 */
     '#aa-msgs,#aa-convlist,.aa-set,.aa-think-detail,.aa-tooldetail pre,.aa-bubble pre,.aa-bubble .katex-display{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}' +
     /* 自定义模型下拉菜单（模仿 aichat 胶囊按钮，替代原生 select） */
     '.aa-modelbox{position:relative;display:inline-flex;max-width:60%;}' +
-    '.aa-modelbtn{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:1px solid rgba(var(--aa-border-rgb),.9);border-radius:16px;padding:5px 9px 5px 7px;font-size:12px;background:rgba(255,255,255,.55);color:var(--aa-c2-dark);cursor:pointer;font-family:inherit;white-space:nowrap;}' +
+    '.aa-modelbtn{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:0;border-radius:16px;padding:5px 9px 5px 7px;font-size:12px;background:#f1f3f5;color:#374151;cursor:pointer;font-family:inherit;white-space:nowrap;}' +
     '.aa-modelbtn .aa-mico{flex:none;width:15px;height:15px;display:flex;align-items:center;justify-content:center;}' +
     '.aa-modelbtn .aa-mico svg{width:14px;height:14px;}' +
     '.aa-modelbtn .aa-mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;}' +
-    '.aa-modelbtn .aa-mcaret{font-size:10px;color:var(--aa-c1);transition:transform .2s;flex:none;}.aa-btnline button,.aa-set-btns button,.aa-new,#aa-send,.aa-ib,.aa-modelbtn{transition:transform .18s cubic-bezier(.34,1.5,.55,1),background .2s,box-shadow .2s;}.aa-btnline button:active,.aa-set-btns button:active,.aa-new:active,.aa-ib:active,.aa-modelbtn:active{transform:scale(.92);}' +
+    '.aa-modelbtn .aa-mcaret{font-size:10px;color:var(--aa-c1);transition:transform .2s;flex:none;}.aa-btnline button,.aa-switch,.aa-new,#aa-send,.aa-ib,.aa-modelbtn{transition:transform .18s cubic-bezier(.34,1.5,.55,1),background .2s,box-shadow .2s;}.aa-btnline button:active,.aa-switch:active,.aa-new:active,.aa-ib:active,.aa-modelbtn:active{transform:scale(.92);}' +
     '.aa-modelbox.open .aa-mcaret{transform:rotate(180deg);}' +
-    '.aa-modelmenu{position:absolute;left:0;bottom:calc(100% + 6px);opacity:0;visibility:hidden;transform:translateY(8px) scale(.96);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:rgba(255,255,255,.94);border:1px solid rgba(255,255,255,.9);box-shadow:0 10px 32px rgba(15,23,42,.2);border-radius:14px;padding:5px;z-index:40;}' +
+    '.aa-modelmenu{position:absolute;left:0;bottom:calc(100% + 6px);opacity:0;visibility:hidden;transform:translateY(8px) scale(.96);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:14px;padding:5px;z-index:40;}' +
     '.aa-modelbox.open .aa-modelmenu{opacity:1;visibility:visible;transform:none;}' +
     '.aa-modelmenu .aa-mopt{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:9px;font-size:13px;color:#374151;cursor:pointer;}' +
     '.aa-modelmenu .aa-mopt:hover{background:rgba(var(--aa-soft-rgb),.9);}' +
@@ -1229,7 +1240,7 @@
     '.aa-modelmenu .aa-mopt .aa-mo-check{color:var(--aa-c1);font-weight:700;flex:none;}' +
     /* 主题配色圆点 */
     '.aa-themes{display:flex;gap:9px;flex-wrap:wrap;align-items:center;}' +
-    '.aa-theme-dot{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid rgba(255,255,255,.85);box-shadow:0 1px 5px rgba(15,23,42,.18);transition:transform .22s cubic-bezier(.34,1.6,.55,1),box-shadow .2s;}.aa-theme-dot:hover{transform:scale(1.18);}.aa-theme-dot:active{transform:scale(.9);}' +
+    '.aa-theme-dot{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid #fff;box-shadow:0 1px 5px rgba(15,23,42,.18);transition:transform .22s cubic-bezier(.34,1.6,.55,1),box-shadow .2s;}.aa-theme-dot:hover{transform:scale(1.18);}.aa-theme-dot:active{transform:scale(.9);}' +
     '.aa-theme-dot:hover{transform:scale(1.12);}' +
     '.aa-theme-dot.active{outline:2px solid var(--aa-c2);outline-offset:2px;}' +
     /* 全屏遮罩阻止滚动穿透（面板打开时锁定背景） */
@@ -1292,40 +1303,41 @@
           '</div></div>' +
           '<div id="aa-setmask"><div class="aa-set">' +
             '<div class="aa-set-head"><h3>设置</h3><button class="aa-x" id="s-x" title="保存并关闭">' + ICON_CLOSE + '</button></div>' +
-            '<div class="aa-tabs" id="s-tabs">' +
-              '<div class="aa-tab active" data-tab="basic">基础</div>' +
-              '<div class="aa-tab" data-tab="model">模型服务</div>' +
-              '<div class="aa-tab" data-tab="search">搜索服务</div>' +
-              '<div class="aa-tab" data-tab="context">上下文管理</div>' +
+            '<div class="aa-setmain">' +
+              '<div class="aa-nav" id="s-tabs">' +
+                '<div class="aa-navitem active" data-tab="basic">基础</div>' +
+                '<div class="aa-navitem" data-tab="model">模型</div>' +
+                '<div class="aa-navitem" data-tab="search">搜索</div>' +
+                '<div class="aa-navitem" data-tab="context">上下文</div>' +
+              '</div>' +
+              '<div class="aa-panewrap">' +
+                '<div class="aa-tabpane active" data-pane="basic">' +
+                  '<div class="aa-row"><span>自动注入网页内容</span><button class="aa-switch" id="s-inject"><span class="aa-knob"></span></button></div>' +
+                  '<div class="aa-row"><span>流式输出</span><button class="aa-switch" id="s-stream"><span class="aa-knob"></span></button></div>' +
+                  '<div class="aa-field" style="margin-top:12px"><label>主题配色</label><div class="aa-themes" id="s-themes"></div></div>' +
+                  '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
+                '</div>' +
+                '<div class="aa-tabpane" data-pane="model">' +
+                  '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
+                  '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
+                  '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
+                  '<div class="aa-sub">模型管理</div>' +
+                  '<div class="aa-chips" id="s-models"></div>' +
+                  '<div class="aa-btnline"><input id="s-newmodel" placeholder="添加模型 ID" style="flex:1;min-width:0;border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit"><button id="s-addmodel">添加</button><button id="s-fetchmodels">拉取</button></div>' +
+                  '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
+                '</div>' +
+                '<div class="aa-tabpane" data-pane="search">' +
+                  '<div class="aa-row"><span>启用网页搜索工具</span><button class="aa-switch" id="s-websearch"><span class="aa-knob"></span></button></div>' +
+                  '<div class="aa-field" style="margin-top:12px"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
+                  '<div class="aa-field"><label>Exa API Key</label><input id="s-exa" type="password" placeholder="可选"></div>' +
+                '</div>' +
+                '<div class="aa-tabpane" data-pane="context">' +
+                  '<div class="aa-row"><span>上下文压缩</span><button class="aa-switch" id="s-compact"><span class="aa-knob"></span></button></div>' +
+                  '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
+                  '<div class="aa-row" style="border-bottom:0"><span>记忆焚化工</span><button class="aa-switch" id="s-cremator"><span class="aa-knob"></span></button></div>' +
+                '</div>' +
+              '</div>' +
             '</div>' +
-            '<div class="aa-tabpane active" data-pane="basic">' +
-              '<div class="aa-toggle" id="s-inject"><span class="aa-dot"></span>自动注入网页内容（提问前 / 换页续接后自动读取当前网页，默认关闭）</div>' +
-              '<div class="aa-field"><label>主题配色（参考原神美化）</label><div class="aa-themes" id="s-themes"></div></div>' +
-              '<div class="aa-toggle" id="s-stream"><span class="aa-dot"></span>流式输出（失败自动回退）</div>' +
-              '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
-              '<div class="aa-hint">配置与对话历史通过 GM_setValue 跨网页持久化。悬浮球可拖拽，位置自动保存。工具：网页读取 / 获取网页 / 模拟点击 / 输入文本 / 长截图 / 网页跳转 / 联网搜索。回答支持 Markdown 与 LaTeX 公式。</div>' +
-            '</div>' +
-            '<div class="aa-tabpane" data-pane="model">' +
-              '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
-              '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
-              '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
-              '<div class="aa-sub">模型管理</div>' +
-              '<div class="aa-chips" id="s-models"></div>' +
-              '<div class="aa-btnline"><input id="s-newmodel" placeholder="添加模型 ID" style="flex:1"><button id="s-addmodel">添加</button><button id="s-fetchmodels">拉取</button></div>' +
-              '<div class="aa-field"><label>默认模型</label><input id="s-model" placeholder="用于新对话"></div>' +
-            '</div>' +
-            '<div class="aa-tabpane" data-pane="search">' +
-              '<div class="aa-toggle" id="s-websearch"><span class="aa-dot"></span>启用网页搜索工具（部分网关会拦截 Exa 导致卡住，可关闭）</div>' +
-              '<div class="aa-field"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
-              '<div class="aa-field"><label>Exa API Key（仅 Exa API Key 模式需要）</label><input id="s-exa" type="password" placeholder="可选"></div>' +
-            '</div>' +
-            '<div class="aa-tabpane" data-pane="context">' +
-              '<div class="aa-toggle" id="s-compact"><span class="aa-dot"></span>上下文压缩（超阈值自动摘要旧消息，默认开启）</div>' +
-              '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
-              '<div class="aa-subnote">适配大窗口模型：千问 262k 可设「硬预算 200000 / 压缩阈值 150000」。压缩阈值自动限制在硬预算的 80% 以内。</div>' +
-              '<div class="aa-toggle" id="s-cremator"><span class="aa-dot"></span>记忆焚化工 CREMATOR（AI 判定遗忘旧工具结果，留墓碑可凭召回ID取回原文，默认关闭）</div>' +
-            '</div>' +
-            '<div class="aa-set-btns"><button class="aa-cancel" id="s-cancel">取消</button><button class="aa-save" id="s-save">保存</button></div>' +
           '</div></div>' +
           '<div id="aa-toast"></div>' +
         '</div>' +
@@ -1434,7 +1446,7 @@
     }
     guardScroll(msgs);
     guardScroll(convlist);
-    guardScroll($('.aa-set'));
+    guardScroll($('.aa-panewrap'));
     guardScroll(modelMenu);
 
     /* ============ 面板控制 ============ */
@@ -2254,13 +2266,13 @@
       $('#s-exa').value = pendingCfg.exaKey;
       $('#s-search').value = pendingCfg.searchProvider || 'exa-free';
       renderModelChips(pendingCfg.models || []);
-      $('#s-inject').className = 'aa-toggle' + (pendingCfg.injectPage ? ' on' : '');
-      $('#s-stream').className = 'aa-toggle' + (pendingCfg.useStream ? ' on' : '');
-      $('#s-websearch').className = 'aa-toggle' + (pendingCfg.enableWebSearch !== false ? ' on' : '');
-      $('#s-compact').className = 'aa-toggle' + (pendingCfg.autoCompact !== false ? ' on' : '');
+      $('#s-inject').className = 'aa-switch' + (pendingCfg.injectPage ? ' on' : '');
+      $('#s-stream').className = 'aa-switch' + (pendingCfg.useStream ? ' on' : '');
+      $('#s-websearch').className = 'aa-switch' + (pendingCfg.enableWebSearch !== false ? ' on' : '');
+      $('#s-compact').className = 'aa-switch' + (pendingCfg.autoCompact !== false ? ' on' : '');
       $('#s-budget').value = ctxParams(pendingCfg).budget;
       $('#s-compactat').value = ctxParams(pendingCfg).compactAt;
-      $('#s-cremator').className = 'aa-toggle' + (pendingCfg.cremator ? ' on' : '');
+      $('#s-cremator').className = 'aa-switch' + (pendingCfg.cremator ? ' on' : '');
       setmask.classList.add('open');
     }
     function closeSettings() { setmask.classList.remove('open'); }
@@ -2340,7 +2352,7 @@
     $('#aa-autoread').addEventListener('click', function () {
       this.classList.toggle('on');
       var on = this.classList.contains('on');
-      $('#s-inject').className = 'aa-toggle' + (on ? ' on' : '');
+      $('#s-inject').className = 'aa-switch' + (on ? ' on' : '');
       var cfg = getConfig(); cfg.injectPage = on; saveConfig(cfg);
       toastMsg(on ? '已开启自动注入网页内容' : '已关闭自动注入网页内容');
     });
@@ -2365,8 +2377,6 @@
     $('#aa-menu').addEventListener('click', function () { drawer.classList.add('open'); renderConvList(); });
     $('#aa-mask').addEventListener('click', function () { drawer.classList.remove('open'); });
     $('#aa-setting').addEventListener('click', openSettings);
-    $('#s-cancel').addEventListener('click', closeSettings);
-    $('#s-save').addEventListener('click', saveSettings);
     $('#s-x').addEventListener('click', saveSettings); // 右上角叉：保存并关闭
     sendBtn.addEventListener('click', function () {
       // 生成中点发送按钮 = 停止输出；空闲时 = 发送
