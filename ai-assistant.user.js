@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.5.8
+// @version      2.6.0
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
  * - v2.5.8：设置弹窗改为固定尺寸白色弹层（手机底部弹出 / 桌面居中）+ 左侧导航 + 36×20 药丸开关（风格对齐 aichat，主题色仅作强调色）；删除设置页所有括号说明与冗余提示文案，取消/保存按钮合并为右上角 ✕ 保存并关闭；整体界面改为白色实底风格（面板/头部/消息区/输入区/抽屉），AI 气泡浅灰实底；修复设置 ✕ 图标无描边不可见的问题；关闭态面板/悬浮球挂 visibility:hidden 彻底移出合成层，渲染缓存 _ghtml/_gsig 不再随持久化落盘（空闲卡顿优化）
  * - v2.5.7：修复长上下文界面卡顿——持久化改为 180ms 防抖 + 关键点强制落盘（避免每个工具结果全量双写 GM/localStorage）；已定稿历史消息缓存渲染 HTML + 前缀 DOM 复用（只重建变化部分）；工具详情与截图 base64 改为展开时按需生成；流式增量按帧节流；Markdown 列表正则改线性扫描消除 O(n²) 回溯
  */
@@ -76,6 +77,7 @@
     ctxBudget: 24000,
     compactAt: 16000,
     cremator: false,
+    toolToggles: {},
     theme: 'teyvat'
   };
 
@@ -504,6 +506,18 @@
 
   var TOOL_LABEL = { read_page: '网页读取', fetch_page: '获取网页', click_element: '模拟点击', type_input: '输入文本', screenshot_page: '长截图', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
 
+  /* 工具说明（设置→工具 标签页展示） */
+  var TOOL_DESC = {
+    read_page:       { name: '网页读取', d: '读取当前网页正文（含 Shadow DOM 与同源 iframe）' },
+    fetch_page:      { name: '获取网页', d: '后台请求指定网址并解析正文，不跳转当前页面' },
+    click_element:   { name: '模拟点击', d: '点击网页上的按钮、链接等元素' },
+    type_input:      { name: '输入文本', d: '向输入框填写文字，可回车提交' },
+    screenshot_page: { name: '长截图',   d: '整页长截图，以图片返回给 AI 查看' },
+    navigate:        { name: '网页跳转', d: '跳转到指定网址' },
+    web_search:      { name: '联网搜索', d: 'Exa / DuckDuckGo 联网搜索' },
+    necromancy:      { name: '记忆召回', d: '凭召回 ID 取回被焚化的记忆原文' }
+  };
+
   /* 记忆焚化工 CREMATOR 的召回工具：AI 凭墓碑中的召回 ID 取回原文（仅焚化开启时注入） */
   var NECRO_TOOL = { type: 'function', function: {
     name: 'necromancy',
@@ -513,12 +527,16 @@
     }, required: ['recallId'] }
   } };
 
-  /* 动态工具集：网页搜索可在设置中关闭（部分网关拦截 Exa 会卡住） */
+  /* 动态工具集：网页搜索可在设置中关闭（部分网关拦截 Exa 会卡住）；
+     设置→工具 标签页可逐项关闭每个工具（toolToggles 缺省视为开启） */
   function activeTools(cfg) {
+    var tt = cfg.toolToggles || {};
     var list = TOOLS.filter(function (t) {
-      return !(t.function.name === 'web_search' && cfg.enableWebSearch === false);
+      var n = t.function.name;
+      if (tt[n] === false) return false;
+      return !(n === 'web_search' && cfg.enableWebSearch === false);
     });
-    if (cfg.cremator) list = list.concat([NECRO_TOOL]);
+    if (cfg.cremator && tt.necromancy !== false) list = list.concat([NECRO_TOOL]);
     return list;
   }
 
@@ -1063,6 +1081,56 @@
     });
   }
 
+  /* ============ 通用自写下拉菜单（全部替代原生 select） ============ */
+  var _ddRegistry = [];
+  function closeAllDropdowns() {
+    for (var i = 0; i < _ddRegistry.length; i++) { try { _ddRegistry[i](); } catch (e) {} }
+  }
+  /* opts: { items:[{v,label}], get:()=>v, set:(v)=>void, onPick:(v)=>void, small?, block?, up? } */
+  function buildDropdown(host, opts) {
+    var box = document.createElement('span');
+    box.className = 'aa-dd' + (opts.up ? ' up' : '');
+    box.innerHTML = '<button type="button" class="aa-ddbtn' + (opts.small ? ' aa-ddbtn-sm' : '') + '">' +
+      '<span class="aa-ddlabel"></span><span class="aa-ddcaret">▾</span></button>' +
+      '<div class="aa-ddmenu"></div>';
+    host.appendChild(box);
+    var btn = box.children[0], menu = box.children[1];
+    var label = box.querySelector('.aa-ddlabel');
+    var items = opts.items || [];
+    function labelOf(v) {
+      for (var i = 0; i < items.length; i++) if (items[i].v === v) return items[i].label;
+      return String(v);
+    }
+    function refresh() {
+      var cur = opts.get();
+      label.textContent = labelOf(cur);
+      menu.innerHTML = items.map(function (it) {
+        return '<div class="aa-mopt' + (it.v === cur ? ' active' : '') + '" data-v="' + esc(it.v) + '">' +
+          '<span class="aa-mo-name">' + esc(it.label) + '</span>' +
+          (it.v === cur ? '<span class="aa-mo-check">✓</span>' : '') + '</div>';
+      }).join('');
+    }
+    function close() { box.classList.remove('open'); }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var was = box.classList.contains('open');
+      closeAllDropdowns();
+      if (!was) { refresh(); box.classList.add('open'); }
+    });
+    menu.addEventListener('click', function (e) {
+      var opt = e.target.closest('[data-v]');
+      if (!opt) return;
+      e.stopPropagation();
+      var v = opt.getAttribute('data-v');
+      opts.set(v);
+      close(); refresh();
+      if (opts.onPick) opts.onPick(v);
+    });
+    _ddRegistry.push(close);
+    refresh();
+    return { refresh: refresh, close: close, el: box };
+  }
+
   function renderMarkdown(text) {
     var src = String(text == null ? '' : text);
     var formulas = [];
@@ -1154,17 +1222,30 @@
     '.aa-bubble code{background:rgba(241,245,249,.9);padding:1px 5px;border-radius:4px;font-size:13px;}.aa-bubble pre code{background:none;padding:0;}' +
     '.aa-bubble blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid rgba(var(--aa-border-rgb),.9);color:#6b7280;}.aa-bubble ul{margin:6px 0;padding-left:20px;}.aa-bubble a{color:var(--aa-c1);}' +
     '.aa-bubble .katex-display{overflow-x:auto;}' +
-    /* 思考行：思考中/已思考，点击展开 */
-    '.aa-think{margin:0 0 6px;border-radius:10px;overflow:hidden;font-size:12px;color:var(--aa-c2-dark);background:rgba(var(--aa-soft-rgb),.55);border:1px solid rgba(var(--aa-border-rgb),.7);}' +
-    '.aa-think-row{display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;user-select:none;}' +
-    '.aa-think-row .aa-chevron{margin-left:auto;transition:transform .2s;font-size:14px;}' +
+    /* 思考行（对齐 DeepSeek Harness）：灰色斜体，思考中微光动画，完成显示用时 */
+    '.aa-think{margin:0 0 6px;font-size:12.5px;}' +
+    '.aa-think-row{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;color:#8a8f99;padding:2px 0;}' +
+    '.aa-think-row .aa-tlabel{font-style:italic;}' +
+    '.aa-think.thinking .aa-tlabel{background:linear-gradient(90deg,#b3b9c4,#4b5563,#b3b9c4);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:aa-shimmer 1.6s linear infinite;}' +
+    '.aa-think-row .aa-chevron{font-size:12px;transition:transform .2s;}' +
     '.aa-think.open .aa-chevron{transform:rotate(90deg);}' +
-    '.aa-think-detail{max-height:0;opacity:0;padding:0 10px;color:var(--aa-c2-dark);line-height:1.6;white-space:pre-wrap;overflow:auto;transition:max-height .32s cubic-bezier(.34,1.3,.5,1),opacity .22s ease,padding .32s cubic-bezier(.34,1.3,.5,1);}' +
-    '.aa-think.open .aa-think-detail{max-height:240px;opacity:1;padding:0 10px 8px;}' +
-    '.aa-toolbar{margin:2px 0 6px;max-width:100%;border:1px solid rgba(var(--aa-border-rgb),.7);background:rgba(var(--aa-soft-rgb),.5);border-radius:10px;overflow:hidden;}' +
-    '.aa-toolrow{display:flex;align-items:center;gap:6px;padding:7px 10px;font-size:12px;color:var(--aa-c1);cursor:pointer;user-select:none;}' +
-    '.aa-toolrow .aa-chevron{margin-left:auto;transition:transform .2s;}.aa-toolbar.open .aa-chevron{transform:rotate(90deg);}' +
-    '.aa-tooldetail{max-height:0;opacity:0;padding:0 10px;overflow:hidden;transition:max-height .32s cubic-bezier(.34,1.3,.5,1),opacity .22s ease,padding .32s cubic-bezier(.34,1.3,.5,1);}.aa-toolbar.open .aa-tooldetail{max-height:420px;opacity:1;padding:0 10px 8px;}' +
+    '.aa-think-detail{max-height:0;opacity:0;padding:0 10px;color:#6b7280;font-size:12px;line-height:1.7;white-space:pre-wrap;overflow:auto;border-left:2px solid #e5e7eb;margin-left:2px;transition:max-height .32s cubic-bezier(.34,1.3,.5,1),opacity .22s ease,padding .32s cubic-bezier(.34,1.3,.5,1);}' +
+    '.aa-think.open .aa-think-detail{max-height:240px;opacity:1;padding:6px 10px 6px 10px;}' +
+    '@keyframes aa-shimmer{to{background-position:-200% 0}}' +
+    /* 工具调用卡片（对齐 DeepSeek Harness 终端风）：⏺ 工具名(参数) + 状态点 + 用时 */
+    '.aa-tcard{margin:0 0 6px;border:1px solid rgba(0,0,0,.07);border-radius:10px;background:#fff;overflow:hidden;}' +
+    '.aa-trow{display:flex;align-items:center;gap:7px;padding:8px 10px;font-size:12px;color:#374151;cursor:pointer;user-select:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}' +
+    '.aa-tname{font-weight:600;white-space:nowrap;}' +
+    '.aa-targs{color:#9ca3af;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;}' +
+    '.aa-tdur{color:#9ca3af;font-size:10px;flex:none;}' +
+    '.aa-trow .aa-chevron{flex:none;color:#c0c4cc;font-size:12px;transition:transform .2s;}' +
+    '.aa-tcard.open .aa-chevron{transform:rotate(90deg);}' +
+    '.aa-tstat{width:10px;height:10px;border-radius:50%;flex:none;}' +
+    '.aa-tstat.ok{background:#10b981;}' +
+    '.aa-tstat.err{background:#ef4444;}' +
+    '.aa-tstat.run{background:conic-gradient(var(--aa-c1) 30%,#e5e7eb 0);animation:aa-spin .8s linear infinite;}' +
+    '@keyframes aa-spin{to{transform:rotate(360deg)}}' +
+    '.aa-tooldetail{max-height:0;opacity:0;padding:0 10px;overflow:hidden;transition:max-height .32s cubic-bezier(.34,1.3,.5,1),opacity .22s ease,padding .32s cubic-bezier(.34,1.3,.5,1);}.aa-tcard.open .aa-tooldetail{max-height:420px;opacity:1;padding:0 10px 8px;}' +
     '.aa-tooldetail .aa-titem{margin-top:6px;font-size:11px;color:var(--aa-c2-dark);}.aa-tooldetail .aa-titem b{color:var(--aa-c2-dark);}' +
     '.aa-tooldetail pre{margin:3px 0 0;white-space:pre-wrap;word-break:break-all;background:rgba(255,255,255,.75);padding:6px;border-radius:6px;max-height:160px;overflow:auto;font-size:11px;}' +
     '.aa-tooldetail .aa-shot{display:block;max-width:100%;max-height:220px;object-fit:contain;margin:6px 0 2px;border-radius:8px;border:1px solid rgba(0,0,0,.08);background:#fff;}' +
@@ -1231,13 +1312,44 @@
     '.aa-modelbox.open .aa-mcaret{transform:rotate(180deg);}' +
     '.aa-modelmenu{position:absolute;left:0;bottom:calc(100% + 6px);opacity:0;visibility:hidden;transform:translateY(8px) scale(.96);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:14px;padding:5px;z-index:40;}' +
     '.aa-modelbox.open .aa-modelmenu{opacity:1;visibility:visible;transform:none;}' +
-    '.aa-modelmenu .aa-mopt{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:9px;font-size:13px;color:#374151;cursor:pointer;}' +
-    '.aa-modelmenu .aa-mopt:hover{background:rgba(var(--aa-soft-rgb),.9);}' +
-    '.aa-modelmenu .aa-mopt.active{color:var(--aa-c1);font-weight:600;background:rgba(var(--aa-c1-rgb),.1);}' +
-    '.aa-modelmenu .aa-mopt .aa-mo-ico{width:16px;height:16px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--aa-c1);}' +
-    '.aa-modelmenu .aa-mopt .aa-mo-ico svg{width:15px;height:15px;}' +
-    '.aa-modelmenu .aa-mopt .aa-mo-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
-    '.aa-modelmenu .aa-mopt .aa-mo-check{color:var(--aa-c1);font-weight:700;flex:none;}' +
+    '.aa-modelmenu .aa-mopt,.aa-ddmenu .aa-mopt,.aa-plusmenu .aa-mopt{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:9px;font-size:13px;color:#374151;cursor:pointer;}' +
+    '.aa-modelmenu .aa-mopt:hover,.aa-ddmenu .aa-mopt:hover,.aa-plusmenu .aa-mopt:hover{background:rgba(var(--aa-soft-rgb),.9);}' +
+    '.aa-modelmenu .aa-mopt.active,.aa-ddmenu .aa-mopt.active{color:var(--aa-c1);font-weight:600;background:rgba(var(--aa-c1-rgb),.1);}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-ico,.aa-ddmenu .aa-mopt .aa-mo-ico,.aa-plusmenu .aa-mopt .aa-mo-ico{width:16px;height:16px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--aa-c1);}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-ico svg,.aa-ddmenu .aa-mopt .aa-mo-ico svg,.aa-plusmenu .aa-mopt .aa-mo-ico svg{width:15px;height:15px;}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-name,.aa-ddmenu .aa-mopt .aa-mo-name,.aa-plusmenu .aa-mopt .aa-mo-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-modelmenu .aa-mopt .aa-mo-check,.aa-ddmenu .aa-mopt .aa-mo-check{color:var(--aa-c1);font-weight:700;flex:none;}' +
+    /* 通用自写下拉菜单（替换全部原生 select） */
+    '.aa-dd{position:relative;display:inline-flex;}' +
+    '.aa-ddbtn{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:130px;border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:8px 11px;font-size:13px;background:#fff;color:#0f1115;cursor:pointer;font-family:inherit;}' +
+    '.aa-ddbtn:focus{outline:none;border-color:var(--aa-c1);}' +
+    '.aa-ddbtn .aa-ddcaret{font-size:10px;color:#9ca3af;transition:transform .2s;flex:none;}' +
+    '.aa-dd.open .aa-ddcaret{transform:rotate(180deg);}' +
+    '.aa-ddbtn-sm{border:0;background:#f1f3f5;border-radius:16px;padding:5px 9px;font-size:12px;color:#374151;min-width:0;gap:5px;}' +
+    '.aa-field .aa-dd{width:100%;display:flex;}.aa-field .aa-ddbtn{flex:1;width:100%;}' +
+    '.aa-ddmenu{position:absolute;left:0;top:calc(100% + 6px);min-width:100%;max-height:240px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(-6px);transform-origin:top left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
+    '.aa-dd.open .aa-ddmenu{opacity:1;visibility:visible;transform:none;}' +
+    '.aa-dd.up .aa-ddmenu{top:auto;bottom:calc(100% + 6px);transform:translateY(6px);transform-origin:bottom left;}' +
+    '.aa-dd.up.open .aa-ddmenu{transform:none;}' +
+    /* 输入区「+」按钮与附件菜单 */
+    '.aa-plusbox{position:relative;display:inline-flex;flex:none;}' +
+    '.aa-plus{width:42px;height:42px;flex:none;border:1px solid rgba(0,0,0,.08);background:#fff;border-radius:12px;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
+    '.aa-plus svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;}' +
+    '.aa-plus:active{transform:scale(.92);}' +
+    '.aa-plusmenu{position:absolute;left:0;bottom:calc(100% + 8px);min-width:150px;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(6px);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
+    '.aa-plusbox.open .aa-plusmenu{opacity:1;visibility:visible;transform:none;}' +
+    /* 附件条 */
+    '.aa-attline{display:flex;gap:6px;flex-wrap:wrap;}' +
+    '.aa-attchip{display:inline-flex;align-items:center;gap:5px;background:#f1f3f5;border-radius:10px;padding:4px 8px;font-size:12px;color:#374151;max-width:200px;}' +
+    '.aa-attchip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-attchip img{width:28px;height:28px;object-fit:cover;border-radius:6px;display:block;}' +
+    '.aa-attchip .x{cursor:pointer;color:#9ca3af;flex:none;}' +
+    /* 用户消息附图 */
+    '.aa-uimgs{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;}' +
+    '.aa-uimg{max-width:100%;max-height:120px;border-radius:8px;display:block;}' +
+    /* 设置→工具 行说明 */
+    '.aa-toolinfo{flex:1;min-width:0;}' +
+    '.aa-desc{font-size:11px;color:#9ca3af;margin-top:2px;}' +
     /* 主题配色圆点 */
     '.aa-themes{display:flex;gap:9px;flex-wrap:wrap;align-items:center;}' +
     '.aa-theme-dot{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid #fff;box-shadow:0 1px 5px rgba(15,23,42,.18);transition:transform .22s cubic-bezier(.34,1.6,.55,1),box-shadow .2s;}.aa-theme-dot:hover{transform:scale(1.18);}.aa-theme-dot:active{transform:scale(.9);}' +
@@ -1262,6 +1374,9 @@
   var ICON_STOP = '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
   var ICON_BOT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>';
   var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
+  var ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+  var ICON_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 3 3 4-4 4 4"/></svg>';
+  var ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
 
   /* ============ 构建 UI ============ */
   function buildUI() {
@@ -1290,9 +1405,17 @@
               '</div>' +
               '<span class="aa-toggle on" id="aa-think"><span class="aa-dot"></span>思考</span>' +
               '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页"><span class="aa-dot"></span>读网页</span>' +
-              '<select class="aa-sel" id="aa-depth" title="思考深度" style="max-width:100px"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>' +
+              '<span id="aa-depthbox"></span>' +
             '</div>' +
+            '<div class="aa-attline" id="aa-attach" style="display:none"></div>' +
             '<div class="aa-row">' +
+              '<div class="aa-plusbox" id="aa-plusbox">' +
+                '<button class="aa-plus" id="aa-plus" type="button" title="添加图片 / 文件">' + ICON_PLUS + '</button>' +
+                '<div class="aa-plusmenu" id="aa-plusmenu">' +
+                  '<div class="aa-mopt" data-act="image"><span class="aa-mo-ico">' + ICON_IMG + '</span><span class="aa-mo-name">图片</span></div>' +
+                  '<div class="aa-mopt" data-act="file"><span class="aa-mo-ico">' + ICON_FILE + '</span><span class="aa-mo-name">文件</span></div>' +
+                '</div>' +
+              '</div>' +
               '<textarea id="aa-input" rows="1" placeholder="输入消息，可让我读网页 / 点击 / 搜索…"></textarea>' +
               '<button id="aa-send">' + ICON_SEND + '</button>' +
             '</div>' +
@@ -1306,6 +1429,7 @@
             '<div class="aa-setmain">' +
               '<div class="aa-nav" id="s-tabs">' +
                 '<div class="aa-navitem active" data-tab="basic">基础</div>' +
+                '<div class="aa-navitem" data-tab="tools">工具</div>' +
                 '<div class="aa-navitem" data-tab="model">模型</div>' +
                 '<div class="aa-navitem" data-tab="search">搜索</div>' +
                 '<div class="aa-navitem" data-tab="context">上下文</div>' +
@@ -1317,8 +1441,9 @@
                   '<div class="aa-field" style="margin-top:12px"><label>主题配色</label><div class="aa-themes" id="s-themes"></div></div>' +
                   '<div class="aa-btnline"><button id="s-resetpos">重置悬浮球位置</button></div>' +
                 '</div>' +
+                '<div class="aa-tabpane" data-pane="tools"><div id="s-tools"></div></div>' +
                 '<div class="aa-tabpane" data-pane="model">' +
-                  '<div class="aa-field"><label>服务商预设</label><select id="s-preset"></select></div>' +
+                  '<div class="aa-field"><label>服务商预设</label><div id="s-presetbox"></div></div>' +
                   '<div class="aa-field"><label>baseURL（OpenAI 兼容）</label><input id="s-base" placeholder="https://…/v1"></div>' +
                   '<div class="aa-field"><label>API Key</label><input id="s-key" type="password" placeholder="sk-..."></div>' +
                   '<div class="aa-sub">模型管理</div>' +
@@ -1328,7 +1453,7 @@
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="search">' +
                   '<div class="aa-row"><span>启用网页搜索工具</span><button class="aa-switch" id="s-websearch"><span class="aa-knob"></span></button></div>' +
-                  '<div class="aa-field" style="margin-top:12px"><label>搜索服务</label><select id="s-search"><option value="exa-free">Exa（免费无密钥）</option><option value="exa-key">Exa API Key</option><option value="ddg">DuckDuckGo（免费无密钥）</option></select></div>' +
+                  '<div class="aa-field" style="margin-top:12px"><label>搜索服务</label><div id="s-searchbox"></div></div>' +
                   '<div class="aa-field"><label>Exa API Key</label><input id="s-exa" type="password" placeholder="可选"></div>' +
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="context">' +
@@ -1351,7 +1476,15 @@
     var drawer = $('#aa-drawer'), convlist = $('#aa-convlist');
     var setmask = $('#aa-setmask'), toast = $('#aa-toast');
     var modelBox = $('#aa-modelbox'), modelBtn = $('#aa-modelbtn'), modelMenu = $('#aa-modelmenu'), modelName = $('#aa-mname');
-    var depthSel = $('#aa-depth'), thinkBtn = $('#aa-think');
+    var thinkBtn = $('#aa-think');
+    var plusBox = $('#aa-plusbox'), plusBtn = $('#aa-plus'), plusMenu = $('#aa-plusmenu'), attachHost = $('#aa-attach');
+    /* 思考深度自写下拉（替代原生 select） */
+    var depthDD = buildDropdown($('#aa-depthbox'), {
+      small: true, up: true,
+      items: [{ v: 'low', label: '低' }, { v: 'medium', label: '中' }, { v: 'high', label: '高' }],
+      get: function () { return getConfig().thinkDepth || 'medium'; },
+      set: function (v) { var cfg = getConfig(); cfg.thinkDepth = v; saveConfig(cfg); }
+    });
 
     /* 顶栏显示本次请求上下文 token 用量（估算） */
     function updateCtxDisplay(tokens) {
@@ -1492,8 +1625,8 @@
       renderModelOptions(cfg.model, (cfg.models && cfg.models.length) ? cfg.models : [cfg.model]);
       thinkBtn.className = 'aa-toggle' + (cfg.thinking ? ' on' : '');
       $('#aa-autoread').className = 'aa-toggle' + (cfg.injectPage ? ' on' : '');
-      depthSel.value = cfg.thinkDepth || 'medium';
-      depthSel.style.display = cfg.thinking ? '' : 'none';
+      depthDD.refresh();
+      $('#aa-depthbox').style.display = cfg.thinking ? '' : 'none';
     }
 
     // 分组渲染：同一 turnId 的多条 assistant（中间工具轮 + 最终回答）合并为一个回答框
@@ -1546,36 +1679,61 @@
         return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
       }).join('');
     }
-    function fillToolDetail(bar) {
-      if (!bar || bar.getAttribute('data-filled') === '1') return;
-      var slot = bar.querySelector('.aa-tooldetail');
-      var d = _toolData[bar.getAttribute('data-bar')];
+    function fillToolDetail(row) {
+      if (!row || row.getAttribute('data-filled') === '1') return;
+      var slot = row.parentNode.querySelector('.aa-tooldetail');
+      var d = _toolData[row.getAttribute('data-tid')];
       if (slot && d) slot.innerHTML = renderToolRows(d.tools, d.shotMap);
-      bar.setAttribute('data-filled', '1');
+      row.setAttribute('data-filled', '1');
+    }
+    /* 参数摘要：终端风卡片行右侧的 key=value 预览 */
+    function argsBrief(a) {
+      var s = String(a || '').trim();
+      if (!s || s === '{}') return '';
+      try {
+        var o = JSON.parse(s), out = [];
+        for (var k in o) {
+          var v = String(o[k]);
+          if (v.length > 36) v = v.slice(0, 36) + '…';
+          out.push(k + '=' + v);
+        }
+        return out.join(', ');
+      } catch (e) { return s.length > 48 ? s.slice(0, 48) + '…' : s; }
     }
     function renderAssistantBody(g, conv, shotMap) {
       var parts = g.parts;
-      var anchor = parts[0];
-      var barId = anchor._barId || (anchor._barId = 'tb' + (++_barSeq));
       var tools = [];
       parts.forEach(function (p2) { if (p2.tools) tools = tools.concat(p2.tools); });
-      var toolHtml = '';
-      if (tools.length) {
-        _toolData[barId] = { tools: tools, shotMap: shotMap };
-        var label = tools.map(function (t) {
-          var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
-          return (burned ? '已焚化·' : '') + esc(TOOL_LABEL[t.name] || t.name);
-        }).join('、');
-        toolHtml = '<div class="aa-toolbar" data-bar="' + barId + '"><div class="aa-toolrow" data-tool-toggle><span>toolcall：' + label + '</span><span class="aa-chevron">›</span></div><div class="aa-tooldetail"></div></div>';
-      }
-      // 思考行：取组内第一个带思考标记的消息
+      // 工具调用：每个工具独立终端风卡片行（对齐 DeepSeek Harness），执行中带旋转状态点
+      var toolHtml = tools.map(function (t) {
+        var tid = t.toolCallId || (t.name + '_' + (++_barSeq));
+        _toolData[tid] = { tools: [t], shotMap: shotMap };
+        var burned = /"tombstone"\s*:\s*true/.test(t.content || '');
+        var stat;
+        if (t.running) {
+          stat = '<span class="aa-tstat run"></span>';
+        } else {
+          var fail = false;
+          try { var pj = JSON.parse(t.content); if (pj && pj.success === false) fail = true; } catch (e) {}
+          if (burned) fail = false;
+          stat = fail ? '<span class="aa-tstat err"></span>' : '<span class="aa-tstat ok"></span>';
+        }
+        var label = (burned ? '已焚化·' : '') + (TOOL_LABEL[t.name] || t.name);
+        var dur = t.running ? '<span class="aa-tdur">…</span>' : ((t.dur != null) ? '<span class="aa-tdur">' + t.dur + 's</span>' : '');
+        return '<div class="aa-tcard"><div class="aa-trow" data-tool-toggle data-tid="' + esc(tid) + '">' +
+          stat + '<span class="aa-tname">' + esc(label) + '</span>' +
+          '<span class="aa-targs">' + esc(argsBrief(t.args)) + '</span>' + dur +
+          '<span class="aa-chevron">›</span></div><div class="aa-tooldetail"></div></div>';
+      }).join('');
+      // 思考行：灰色斜体，思考中微光动画，完成显示用时（对齐 DeepSeek Harness）
       var thinkSrc = null;
       for (var ti = 0; ti < parts.length; ti++) { if (parts[ti].think) { thinkSrc = parts[ti]; break; } }
       var thinkHtml = '';
       if (thinkSrc) {
-        var label2 = thinkSrc.thinking ? '思考中…' : '已思考';
+        var label2 = thinkSrc.thinking ? '思考中…'
+          : (thinkSrc.thinkDur ? '已深度思考（用时 ' + thinkSrc.thinkDur + ' 秒）' : '已深度思考');
         var detail = thinkSrc.reasoning ? esc(thinkSrc.reasoning) : (thinkSrc.thinking ? '正在分析这个问题…' : '（无思考过程记录）');
-        thinkHtml = '<div class="aa-think"><div class="aa-think-row" data-think-toggle><span>' + label2 + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
+        thinkHtml = '<div class="aa-think' + (thinkSrc.thinking ? ' thinking' : '') + '"><div class="aa-think-row" data-think-toggle><span class="aa-tlabel">' + label2 + '</span><span class="aa-chevron">›</span></div><div class="aa-think-detail">' + detail + '</div></div>';
       }
       // 正文：取组内最后一个非空 content（最终回答）
       var bodyText = '';
@@ -1595,11 +1753,13 @@
         for (var i = 0; i < g.parts.length; i++) {
           var p = g.parts[i];
           s += (p.content ? p.content.length + ':' + p.content.slice(0, 32) : '') + '~' +
-               (p.reasoning ? p.reasoning.length : 0) + '~' + (p.thinking ? 1 : 0) + '~';
-          if (p.tools) for (var j = 0; j < p.tools.length; j++) s += (p.tools[j].content ? p.tools[j].content.length : 0) + ';';
+               (p.reasoning ? p.reasoning.length : 0) + '~' + (p.thinking ? 1 : 0) + '~' + (p.thinkDur || 0) + '~';
+          if (p.tools) for (var j = 0; j < p.tools.length; j++) {
+            s += (p.tools[j].content ? p.tools[j].content.length : 0) + (p.tools[j].running ? 'R' : '') + (p.tools[j].dur || 0) + ';';
+          }
         }
       } else if (g.m) {
-        s += (g.m.content ? g.m.content.length + ':' + g.m.content.slice(0, 32) : '') + '~' + (g.m.text ? g.m.text.length : 0);
+        s += (g.m.content ? g.m.content.length + ':' + g.m.content.slice(0, 32) : '') + '~' + (g.m.text ? g.m.text.length : 0) + '~' + (g.m.images ? g.m.images.length : 0);
       }
       return s;
     }
@@ -1610,7 +1770,11 @@
       if (sig && anchor._gsig === sig && anchor._ghtml != null) return { sig: sig, html: anchor._ghtml };
       var inner;
       var attr = sig ? ' data-gsig="' + esc(sig) + '"' : '';
-      if (g.type === 'user') inner = '<div class="aa-msg user"' + attr + '><div class="aa-bubble">' + esc(g.m.content) + '</div></div>';
+      if (g.type === 'user') {
+        var uimgs = (g.m.images && g.m.images.length)
+          ? '<div class="aa-uimgs">' + g.m.images.map(function (src) { return '<img class="aa-uimg" src="' + src + '">'; }).join('') + '</div>' : '';
+        inner = '<div class="aa-msg user"' + attr + '><div class="aa-bubble">' + uimgs + esc(g.m.content) + '</div></div>';
+      }
       else if (g.type === 'summary') {
         var sm = g.m;
         inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(sm.text || '') + '</div></div></div></div>';
@@ -1637,10 +1801,14 @@
         var lastBubble = msgs.querySelector('.aa-msg.assistant:last-child .aa-bubble');
         var lastG = groups[groups.length - 1];
         if (lastBubble && lastG && lastG.type === 'asst') {
-          var openTool = !!lastBubble.querySelector('.aa-toolbar.open');
+          var openTids = [];
+          lastBubble.querySelectorAll('.aa-tcard.open .aa-trow').forEach(function (r) { openTids.push(r.getAttribute('data-tid')); });
           var openThink = !!lastBubble.querySelector('.aa-think.open');
           lastBubble.innerHTML = renderAssistantBody(lastG, conv, buildShotMap(conv));
-          if (openTool) { var tb = lastBubble.querySelector('.aa-toolbar'); if (tb) { tb.classList.add('open'); fillToolDetail(tb); _openBarIds[tb.getAttribute('data-bar')] = true; } }
+          openTids.forEach(function (tid) {
+            var r = lastBubble.querySelector('.aa-trow[data-tid="' + String(tid).replace(/"/g, '') + '"]');
+            if (r) { r.parentNode.classList.add('open'); fillToolDetail(r); _openBarIds[tid] = true; }
+          });
           if (openThink) { var th = lastBubble.querySelector('.aa-think'); if (th) th.classList.add('open'); }
           msgs.scrollTop = msgs.scrollHeight;
           if (_needsKatex) { _needsKatex = false; loadKatex(function (ok) { if (ok) { _renderEpoch++; renderMessages(); } }); }
@@ -1672,9 +1840,9 @@
         if (tail) msgs.insertAdjacentHTML('beforeend', tail);
       }
       // 恢复当前已展开的工具详情（按需生成）
-      msgs.querySelectorAll('.aa-toolbar').forEach(function (bar) {
-        var bid = bar.getAttribute('data-bar');
-        if (_openBarIds[bid]) { bar.classList.add('open'); fillToolDetail(bar); }
+      msgs.querySelectorAll('.aa-trow').forEach(function (row) {
+        var tid = row.getAttribute('data-tid');
+        if (_openBarIds[tid]) { row.parentNode.classList.add('open'); fillToolDetail(row); }
       });
       msgs.scrollTop = msgs.scrollHeight;
       // 懒加载公式引擎：仅在真的渲染到了公式且 KaTeX 未就绪时触发，加载成功后重渲染一次
@@ -1688,9 +1856,9 @@
     msgs.addEventListener('click', function (e) {
       var t = e.target.closest('[data-tool-toggle]');
       if (t) {
-        var bar = t.parentNode, bid = bar.getAttribute('data-bar');
-        fillToolDetail(bar); bar.classList.toggle('open');
-        _openBarIds[bid] = bar.classList.contains('open');
+        var card = t.parentNode, tid = t.getAttribute('data-tid');
+        fillToolDetail(t); card.classList.toggle('open');
+        _openBarIds[tid] = card.classList.contains('open');
         return;
       }
       var th = e.target.closest('[data-think-toggle]');
@@ -1762,7 +1930,16 @@
           // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
           out.push({ role: 'system', content: '【此前对话的压缩摘要（原始消息已压缩）】\n' + (m.text || '') });
         }
-        else if (m.role === 'user') out.push({ role: 'user', content: m.content || '' });
+        else if (m.role === 'user') {
+          // 用户附图：多模态 content 数组发给模型（图片仅在内存，不落盘）
+          if (m.images && m.images.length) {
+            var uparts = [{ type: 'text', text: m.content || '' }];
+            for (var ui = 0; ui < m.images.length; ui++) {
+              uparts.push({ type: 'image_url', image_url: { url: m.images[ui] } });
+            }
+            out.push({ role: 'user', content: uparts });
+          } else out.push({ role: 'user', content: m.content || '' });
+        }
         else if (m.role === 'assistant') {
           // 多轮工具调用（含多次跳转换页续接）必须回传 tool_calls，否则 API 报 tool_call_id 匹配错误
           var am = { role: 'assistant', content: m.content || '' };
@@ -1969,16 +2146,94 @@
       renderMessages();
     }
 
+    /* ============ 附件（+ 按钮）：图片走多模态、文本文件内容并入提问 ============ */
+    var pendingAttach = [];
+    var imgInput = document.createElement('input');
+    imgInput.type = 'file'; imgInput.accept = 'image/*'; imgInput.multiple = true; imgInput.style.display = 'none';
+    var fileInput = document.createElement('input');
+    fileInput.type = 'file'; fileInput.style.display = 'none';
+    wrap.appendChild(imgInput); wrap.appendChild(fileInput);
+    function readFile(file, as) {
+      return new Promise(function (resolve, reject) {
+        var r = new FileReader();
+        r.onload = function () { resolve(r.result); };
+        r.onerror = function () { reject(new Error('读取失败')); };
+        if (as === 'dataurl') r.readAsDataURL(file); else r.readAsText(file);
+      });
+    }
+    function renderAttach() {
+      if (!pendingAttach.length) { attachHost.style.display = 'none'; attachHost.innerHTML = ''; return; }
+      attachHost.style.display = 'flex';
+      attachHost.innerHTML = pendingAttach.map(function (a, i) {
+        if (a.type === 'image') return '<span class="aa-attchip"><img src="' + a.dataUrl + '" alt=""><span class="x" data-rmatt="' + i + '">✕</span></span>';
+        return '<span class="aa-attchip"><span class="nm">' + esc(a.name) + '</span><span class="x" data-rmatt="' + i + '">✕</span></span>';
+      }).join('');
+    }
+    imgInput.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(this.files || []);
+      this.value = '';
+      files.forEach(function (f) {
+        if (!/^image\//.test(f.type)) { toastMsg('不支持的文件类型：' + f.name); return; }
+        if (f.size > 5 * 1024 * 1024) { toastMsg('图片过大（>5MB）：' + f.name); return; }
+        readFile(f, 'dataurl').then(function (d) {
+          pendingAttach.push({ type: 'image', name: f.name, dataUrl: d });
+          renderAttach();
+        }).catch(function () { toastMsg('图片读取失败'); });
+      });
+    });
+    fileInput.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(this.files || []);
+      this.value = '';
+      files.forEach(function (f) {
+        if (f.size > 512 * 1024) { toastMsg('文件过大（>512KB）：' + f.name); return; }
+        readFile(f, 'text').then(function (t) {
+          if (/\u0000/.test(String(t).slice(0, 1000))) { toastMsg('暂不支持二进制文件：' + f.name); return; }
+          t = String(t);
+          if (t.length > 12000) t = t.slice(0, 12000) + '\n…（内容过长已截断）';
+          pendingAttach.push({ type: 'file', name: f.name, text: t });
+          renderAttach();
+        }).catch(function () { toastMsg('文件读取失败'); });
+      });
+    });
+    plusBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      plusBox.classList.toggle('open');
+      if (plusBox.classList.contains('open')) closeAllDropdowns();
+    });
+    plusMenu.addEventListener('click', function (e) {
+      var opt = e.target.closest('[data-act]');
+      if (!opt) return;
+      e.stopPropagation();
+      plusBox.classList.remove('open');
+      if (opt.getAttribute('data-act') === 'image') imgInput.click(); else fileInput.click();
+    });
+    attachHost.addEventListener('click', function (e) {
+      var rm = e.target.getAttribute('data-rmatt');
+      if (rm != null) { pendingAttach.splice(+rm, 1); renderAttach(); }
+    });
+
     function doSend() {
       if (W.AIAssistant._typing) return; // 生成中 Enter/点发送不重复提交（停止请点停止按钮）
       var text = input.value.trim();
-      if (!text || (W.AIAssistant && W.AIAssistant._typing)) return;
+      var hasAtt = pendingAttach.length > 0;
+      if ((!text && !hasAtt) || (W.AIAssistant && W.AIAssistant._typing)) return;
       input.value = '';
+      var imgs = [], fileBlocks = [];
+      pendingAttach.forEach(function (a) {
+        if (a.type === 'image') imgs.push(a.dataUrl);
+        else fileBlocks.push('【附件：' + a.name + '】\n' + a.text);
+      });
+      var fullText = text;
+      if (fileBlocks.length) fullText = (fullText ? fullText + '\n\n' : '') + fileBlocks.join('\n\n');
+      if (!fullText) fullText = imgs.length ? '（图片）' : '（附件）';
+      pendingAttach = []; renderAttach();
       var conv = currentConv();
-      if (!conv.messages.length) conv.title = makeTitle(text);
+      if (!conv.messages.length) conv.title = makeTitle(fullText);
       var cfg = getConfig();
       saveConfig(cfg);
-      pushMessage(conv, { role: 'user', content: text });
+      var umsg = { role: 'user', content: fullText };
+      if (imgs.length) umsg.images = imgs;
+      pushMessage(conv, umsg);
       renderConvList();
       setTyping(true);
 
@@ -2015,7 +2270,7 @@
         if (GEN.aborted) return;
         conv.messages.push({
           role: 'assistant', content: '', apiToolCalls: [tc],
-          tools: [{ name: 'read_page', toolCallId: callId, content: result }],
+          tools: [{ name: 'read_page', toolCallId: callId, content: result, args: '{"maxChars":8000}', dur: null }],
           turnId: turnId, think: false, thinking: false
         });
         conv.messages.push({ role: 'tool', name: 'read_page', tool_call_id: callId, content: result });
@@ -2061,7 +2316,7 @@
         if (cfg.thinking) payload.reasoning_effort = cfg.thinkDepth || 'medium';
         updateCtxDisplay(built.tokens);
 
-        var placeholder = { role: 'assistant', content: '', tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: '', turnId: turnId };
+        var placeholder = { role: 'assistant', content: '', tools: [], think: cfg.thinking, thinking: cfg.thinking, thinkDepth: cfg.thinkDepth, reasoning: '', turnId: turnId, _thinkStart: Date.now() };
         conv.messages.push(placeholder);
         persist(); renderMessages();
 
@@ -2071,7 +2326,10 @@
         ).then(function (res) {
           placeholder.content = res.content || placeholder.content;
           placeholder.reasoning = res.reasoning || placeholder.reasoning;
-          placeholder.thinking = false; // 思考完成 → 显示「已思考」
+          placeholder.thinking = false; // 思考完成 → 显示「已深度思考（用时 X 秒）」
+          if (placeholder.think && (res.reasoning || placeholder.reasoning)) {
+            placeholder.thinkDur = Math.max(1, Math.round((Date.now() - placeholder._thinkStart) / 1000));
+          }
           if (res.aborted) {
             // 用户停止：记录已生成内容并收尾，不再进入工具轮次
             if (placeholder.content) placeholder.content += '\n\n_（已手动停止）_';
@@ -2121,7 +2379,14 @@
                 var args = {};
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                 toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
+                // 先推送「执行中」条目：工具卡片行显示旋转状态点（DeepSeek Harness 风格）
+                var disp = { name: tc.function.name, toolCallId: tc.id, content: '', args: tc.function.arguments, running: true };
+                placeholder.tools.push(disp);
+                persist(); renderMessages();
+                var t0 = Date.now();
                 return executeTool(tc.function.name, args).then(function (result) {
+                  disp.running = false;
+                  disp.dur = Math.max(0.1, Math.round((Date.now() - t0) / 100) / 10);
                   // 长截图：把 base64 图片拆到独立 images 字段，content 只留纯文本，避免污染 UI / token 估算
                   var imgData = null, imgList = null;
                   try {
@@ -2143,7 +2408,7 @@
                   if (imgList) tm.images = imgList;
                   conv.messages.push(tm);
                   // tools 显示副本不重复存 base64，UI 渲染截图缩略图时按 tool_call_id 从 tool 消息取
-                  placeholder.tools.push({ name: tc.function.name, toolCallId: tc.id, content: result });
+                  disp.content = result;
                   persist(); renderMessages();
                 });
               });
@@ -2237,9 +2502,34 @@
 
     /* ============ 设置 ============ */
     var pendingCfg = null;
-    function renderPresetOptions(sel, val) {
-      sel.innerHTML = PRESETS.map(function (p) {
-        return '<option value="' + p.id + '"' + (p.id === val ? ' selected' : '') + '>' + p.name + '</option>';
+    /* 服务商预设 / 搜索服务：自写下拉（替代原生 select） */
+    var presetDD = buildDropdown($('#s-presetbox'), {
+      block: true,
+      items: PRESETS.map(function (p) { return { v: p.id, label: p.name }; }),
+      get: function () { return pendingCfg ? pendingCfg.preset : ''; },
+      set: function (v) { pendingCfg.preset = v; },
+      onPick: function (v) {
+        var p = null;
+        for (var i = 0; i < PRESETS.length; i++) if (PRESETS[i].id === v) p = PRESETS[i];
+        if (p && p.id !== 'custom') {
+          $('#s-base').value = p.baseURL;
+          if (p.models && p.models.length) { pendingCfg.models = p.models.slice(); renderModelChips(pendingCfg.models); $('#s-model').value = p.models[0]; }
+        }
+      }
+    });
+    var searchDD = buildDropdown($('#s-searchbox'), {
+      block: true,
+      items: [{ v: 'exa-free', label: 'Exa（免费无密钥）' }, { v: 'exa-key', label: 'Exa API Key' }, { v: 'ddg', label: 'DuckDuckGo（免费无密钥）' }],
+      get: function () { return pendingCfg ? (pendingCfg.searchProvider || 'exa-free') : 'exa-free'; },
+      set: function (v) { pendingCfg.searchProvider = v; }
+    });
+    /* 设置→工具：每个工具独立开关（关闭后不再注入给 AI） */
+    function renderToolSwitches() {
+      var tt = (pendingCfg && pendingCfg.toolToggles) || {};
+      $('#s-tools').innerHTML = Object.keys(TOOL_DESC).map(function (k) {
+        var on = tt[k] !== false;
+        return '<div class="aa-row"><div class="aa-toolinfo"><div>' + TOOL_DESC[k].name + '</div><div class="aa-desc">' + TOOL_DESC[k].d + '</div></div>' +
+          '<button class="aa-switch' + (on ? ' on' : '') + '" data-tool="' + k + '"><span class="aa-knob"></span></button></div>';
       }).join('');
     }
     function renderModelChips(models) {
@@ -2259,12 +2549,13 @@
     function openSettings() {
       pendingCfg = getConfig();
       renderThemes();
-      renderPresetOptions($('#s-preset'), pendingCfg.preset);
+      presetDD.refresh();
+      searchDD.refresh();
+      renderToolSwitches();
       $('#s-base').value = pendingCfg.baseURL;
       $('#s-key').value = pendingCfg.apiKey;
       $('#s-model').value = pendingCfg.model;
       $('#s-exa').value = pendingCfg.exaKey;
-      $('#s-search').value = pendingCfg.searchProvider || 'exa-free';
       renderModelChips(pendingCfg.models || []);
       $('#s-inject').className = 'aa-switch' + (pendingCfg.injectPage ? ' on' : '');
       $('#s-stream').className = 'aa-switch' + (pendingCfg.useStream ? ' on' : '');
@@ -2278,7 +2569,7 @@
     function closeSettings() { setmask.classList.remove('open'); }
     function saveSettings() {
       var cfg = {
-        preset: $('#s-preset').value,
+        preset: pendingCfg.preset || 'deepseek',
         baseURL: $('#s-base').value.trim() || DEFAULT_CONFIG.baseURL,
         apiKey: $('#s-key').value.trim(),
         model: $('#s-model').value.trim() || DEFAULT_CONFIG.model,
@@ -2286,7 +2577,7 @@
         thinking: pendingCfg.thinking,
         thinkDepth: pendingCfg.thinkDepth || 'medium',
         injectPage: $('#s-inject').classList.contains('on'),
-        searchProvider: $('#s-search').value,
+        searchProvider: pendingCfg.searchProvider || 'exa-free',
         exaKey: $('#s-exa').value.trim(),
         useStream: $('#s-stream').classList.contains('on'),
         enableWebSearch: $('#s-websearch').classList.contains('on'),
@@ -2294,6 +2585,7 @@
         ctxBudget: Math.round(+$('#s-budget').value) || 24000,
         compactAt: Math.round(+$('#s-compactat').value) || 16000,
         cremator: $('#s-cremator').classList.contains('on'),
+        toolToggles: pendingCfg.toolToggles || {},
         theme: pendingCfg.theme || 'teyvat'
       };
       if (!cfg.models.length) cfg.models = [cfg.model];
@@ -2310,14 +2602,6 @@
       Array.prototype.forEach.call($('#s-themes').children, function (c) { c.classList.remove('active'); });
       dot.classList.add('active');
       var cfg = getConfig(); cfg.theme = pendingCfg.theme; saveConfig(cfg); applyTheme();
-    });
-    $('#s-preset').addEventListener('change', function () {
-      var v = this.value;
-      var p = PRESETS.filter(function (x) { return x.id === v; })[0];
-      if (p && p.id !== 'custom') {
-        $('#s-base').value = p.baseURL;
-        if (p.models && p.models.length) { pendingCfg.models = p.models.slice(); renderModelChips(pendingCfg.models); $('#s-model').value = p.models[0]; }
-      }
     });
     $('#s-addmodel').addEventListener('click', function () {
       var v = $('#s-newmodel').value.trim();
@@ -2360,6 +2644,15 @@
     $('#s-websearch').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-compact').addEventListener('click', function () { this.classList.toggle('on'); });
     $('#s-cremator').addEventListener('click', function () { this.classList.toggle('on'); });
+    // 设置→工具：逐项开关（立即写入 pendingCfg，保存时落盘）
+    $('#s-tools').addEventListener('click', function (e) {
+      var sw = e.target.closest('.aa-switch');
+      if (!sw) return;
+      sw.classList.toggle('on');
+      var k = sw.getAttribute('data-tool');
+      if (!pendingCfg.toolToggles) pendingCfg.toolToggles = {};
+      pendingCfg.toolToggles[k] = sw.classList.contains('on');
+    });
     // 设置分板块标签切换
     $('#s-tabs').addEventListener('click', function (e) {
       var tab = e.target.closest('[data-tab]');
@@ -2384,7 +2677,6 @@
     });
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
     thinkBtn.addEventListener('click', function () { var cfg = getConfig(); cfg.thinking = !cfg.thinking; saveConfig(cfg); refreshControls(); });
-    depthSel.addEventListener('change', function () { var cfg = getConfig(); cfg.thinkDepth = this.value; saveConfig(cfg); });
     modelBtn.addEventListener('click', toggleModelMenu);
     modelMenu.addEventListener('click', function (e) {
       var opt = e.target.closest('[data-model]');
@@ -2399,6 +2691,8 @@
     });
     document.addEventListener('click', function (e) {
       if (!modelBox.contains(e.target)) closeModelMenu();
+      if (!plusBox.contains(e.target)) plusBox.classList.remove('open');
+      closeAllDropdowns();
     });
     $('#aa-new').addEventListener('click', function () {
       var c = newConversation();
