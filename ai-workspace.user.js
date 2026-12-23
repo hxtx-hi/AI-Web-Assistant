@@ -1,19 +1,29 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.0.0
+// @version      1.0.1
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（doc/xls）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_download
+// @grant        GM_addValueChangeListener
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.0.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
+ * 文件与工作区拓展 v1.0.1（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
+ *
+ * v1.0.1 修复：
+ * - 跨页不同步：主存储由 localStorage 改为 GM 存储（脚本管理器跨站共享；localStorage 按网站
+ *   origin 隔离，A 站写入 B 站不可见），localStorage 降级为同源镜像兜底；并监听 GM 存储变化，
+ *   其他页面写入时抽屉列表自动刷新。
+ * - Via 点击下载无反应：data: URI 作为 <a href> 会被 Chromium 内核拦截顶层导航（地址栏闪现后
+ *   无动静），改为 Blob URL + a[download] 原生下载通道，GM_download 与 data: 双兜底；对话内
+ *   文件卡片下载链接同步改为点击委托调用统一下载函数。
  *
  * 与主脚本的协作方式（两个油猴脚本互相调用）：
  * - 同页运行共享 window：主脚本暴露 window.AIAssistant.registerTool(def, exec, meta) 开放工具注册接口；
@@ -41,15 +51,26 @@
   var MAX_TEXT = 200 * 1024;          // 文本类上限
   var MAX_TOTAL = 4.5 * 1024 * 1024;  // 工作区总容量
 
-  /* ============ 工作区存储层（localStorage 为主，GM 镜像） ============ */
+  /* ============ 工作区存储层（GM 为主 = 跨页共享；localStorage 仅作同源镜像兜底） ============
+     Via / Tampermonkey 的 GM 存储由脚本管理器统一持有，任意网站下读写同一份 → 跨页同步；
+     localStorage 按网站 origin 隔离，不同站点互不可见，因此只做镜像与 GM 不可用时的兜底。 */
   function loadAll() {
+    try {
+      if (typeof GM_getValue === 'function') {
+        var v = GM_getValue(NS + 'files', null);
+        if (v != null) {
+          var m = (typeof v === 'string') ? JSON.parse(v) : v;
+          if (m && typeof m === 'object') return m;
+        }
+      }
+    } catch (e) {}
     try { return JSON.parse(W.localStorage.getItem(NS + 'files') || '{}'); } catch (e) { return {}; }
   }
   function saveAll(map) {
-    var s = JSON.stringify(map);
-    try { W.localStorage.setItem(NS + 'files', s); } catch (e) { return false; }
-    try { if (typeof GM_setValue === 'function') GM_setValue(NS + 'files', map); } catch (e) {}
-    return true;
+    var s = JSON.stringify(map), ok = false;
+    try { if (typeof GM_setValue === 'function') { GM_setValue(NS + 'files', s); ok = true; } } catch (e) {}
+    try { W.localStorage.setItem(NS + 'files', s); } catch (e) {}
+    return ok;
   }
   function totalSize(map) {
     var n = 0;
@@ -124,6 +145,42 @@
     return 'data:' + rec.mime + ';charset=utf-8,' + encodeURIComponent(rec.data);
   }
 
+  /* ============ 统一提示与下载（顶层作用域：对话卡片委托、抽屉按钮共用） ============ */
+  function toast(t) {
+    if (W.AIAssistant && typeof W.AIAssistant.toast === 'function') W.AIAssistant.toast(t);
+    else console.log('[工作区]', t);
+  }
+  /* 下载：data: URI 作为 <a href> 会被 Chromium 内核拦截顶层导航（Via 里表现为地址栏闪现后无动静）。
+     改为三级兜底：① Blob URL + a[download]（内核原生下载通道，Via / 桌面 Chrome 均走下载管理）
+     ② GM_download ③ data: 回退 */
+  function recBlob(rec) {
+    var mime = rec.mime || 'application/octet-stream';
+    if (rec.kind === 'image' || rec.kind === 'binary') {
+      var b64 = String(rec.data).indexOf(',') !== -1 ? String(rec.data).split(',')[1] : String(rec.data);
+      var bin = atob(b64), u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return new Blob([u8], { type: mime });
+    }
+    return new Blob([String(rec.data)], { type: mime + ';charset=utf-8' });
+  }
+  function triggerDownload(name) {
+    var rec = get(name);
+    if (!rec) { toast('文件不存在'); return; }
+    try {
+      var url = URL.createObjectURL(recBlob(rec));
+      var a = document.createElement('a');
+      a.href = url; a.download = name; a.rel = 'noopener'; a.style.display = 'none';
+      document.body.appendChild(a); a.click();
+      // 延迟回收：部分 WebView 点击后异步才开始下载，立即 revoke 会失败
+      setTimeout(function () { try { a.remove(); URL.revokeObjectURL(url); } catch (e) {} }, 8000);
+      return;
+    } catch (e1) {}
+    try { if (typeof GM_download === 'function') { GM_download({ url: dataUri(rec), name: name }); return; } } catch (e2) {}
+    var a2 = document.createElement('a');
+    a2.href = dataUri(rec); a2.download = name; a2.style.display = 'none';
+    document.body.appendChild(a2); a2.click(); a2.remove();
+  }
+
   /* ============ Office 文档（Word/Excel 兼容 HTML 格式） ============ */
   function mdLite(s) {
     return esc(s)
@@ -167,7 +224,7 @@
   function fileCard(name) {
     var rec = get(name);
     if (!rec) return '<div style="font-size:12px;color:#9ca3af">（工作区文件不存在或已删除）</div>';
-    var dl = '<a href="' + dataUri(rec) + '" download="' + esc(name) + '" style="color:var(--aa-c1,#4f7cff);font-size:12px;text-decoration:none;font-weight:600">⬇ 下载 ' + esc(name) + '（' + fmtSize(rec.size) + '）</a>';
+    var dl = '<a href="javascript:void(0)" data-ws-dl="' + esc(name) + '" style="color:var(--aa-c1,#4f7cff);font-size:12px;text-decoration:none;font-weight:600;cursor:pointer">⬇ 下载 ' + esc(name) + '（' + fmtSize(rec.size) + '）</a>';
     if (rec.kind === 'image') {
       return '<div style="margin:6px 0 2px"><img src="' + rec.data + '" alt="' + esc(name) + '" style="max-width:100%;max-height:200px;object-fit:contain;border-radius:8px;border:1px solid rgba(0,0,0,.08);display:block;margin-bottom:5px">' + dl + '</div>';
     }
@@ -175,6 +232,24 @@
       '<div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:4px">' + esc(name) + '</div>' +
       '<div style="font-size:11px;color:#9ca3af;margin-bottom:5px">' + (rec.kind === 'office' ? 'Office 文档' : '文本文件') + ' · ' + fmtSize(rec.size) + ' · ' + fmtTime(rec.ts) + '</div>' + dl + '</div>';
   }
+
+  /* 对话内卡片「下载」点击委托：卡片 HTML 由主脚本插入，这里全局接管 a[data-ws-dl] 的点击 */
+  document.addEventListener('click', function (e) {
+    var node = e.target, a = null;
+    while (node && node !== document) { if (node.getAttribute && node.getAttribute('data-ws-dl')) { a = node; break; } node = node.parentNode; }
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    triggerDownload(a.getAttribute('data-ws-dl'));
+  }, true);
+
+  /* 跨页同步：其他页面/标签写入工作区时派发事件（抽屉内监听刷新列表） */
+  try {
+    if (typeof GM_addValueChangeListener === 'function') {
+      GM_addValueChangeListener(NS + 'files', function () {
+        try { document.dispatchEvent(new CustomEvent('aa-ws-updated')); } catch (e) {}
+      });
+    }
+  } catch (e) {}
 
   /* ============ AI 工具定义与实现 ============ */
   function def(name, desc, params, required) {
@@ -364,10 +439,6 @@
     var vname = root.querySelector('#aa-ws-vname');
     var curView = null;
 
-    function toast(t) {
-      if (W.AIAssistant && typeof W.AIAssistant.toast === 'function') W.AIAssistant.toast(t);
-      else console.log('[工作区]', t);
-    }
     function kindIco(k) { return { text: '文', image: '图', office: '表', binary: '件' }[k] || '件'; }
 
     function renderList() {
@@ -384,13 +455,6 @@
           '<span class="aa-ws-act"><button data-act="view">查看</button><button data-act="dl">下载</button><button class="del" data-act="del">删除</button></span>' +
           '</div>';
       }).join('');
-    }
-    function download(name) {
-      var rec = get(name);
-      if (!rec) { toast('文件不存在'); return; }
-      var a = document.createElement('a');
-      a.href = dataUri(rec); a.download = name;
-      document.body.appendChild(a); a.click(); a.remove();
     }
     function openView(name) {
       var rec = get(name);
@@ -411,7 +475,8 @@
     root.querySelector('#aa-ws-mask').addEventListener('click', function () { root.classList.remove('open'); });
     root.querySelector('#aa-ws-x').addEventListener('click', function () { root.classList.remove('open'); });
     root.querySelector('#aa-ws-vback').addEventListener('click', function () { view.classList.remove('open'); curView = null; });
-    root.querySelector('#aa-ws-vdl').addEventListener('click', function () { if (curView) download(curView); });
+    root.querySelector('#aa-ws-vdl').addEventListener('click', function () { if (curView) triggerDownload(curView); });
+    document.addEventListener('aa-ws-updated', function () { renderList(); });
     root.querySelector('#aa-ws-upload').addEventListener('click', function () { input.click(); });
     list.addEventListener('click', function (e) {
       var b = e.target.closest('[data-act]');
@@ -420,7 +485,7 @@
       var n = row ? row.getAttribute('data-fn') : '';
       var act = b.getAttribute('data-act');
       if (act === 'view') openView(n);
-      else if (act === 'dl') download(n);
+      else if (act === 'dl') triggerDownload(n);
       else if (act === 'del') { var r = remove(n); toast(r.err || ('已删除 ' + n)); renderList(); }
     });
     input.addEventListener('change', function () {
