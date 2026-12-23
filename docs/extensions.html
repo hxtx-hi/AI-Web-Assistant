@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>拓展市场 — AI 网页助手 Pro</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+
+:root{
+  --accent:#6366f1;--accent2:#8b5cf6;--accent3:#a78bfa;
+  --cyan:#22d3ee;--glow:rgba(99,102,241,.12);
+  --radius:16px;
+}
+
+[data-theme="light"]{
+  --bg:#f0fdf4;--bg2:#ecfdf5;
+  --surface:rgba(255,255,255,.75);--surface-solid:#ffffff;
+  --border:#d1fae5;--border2:#a7f3d0;
+  --text:#064e3b;--text2:#4b5563;--text3:#9ca3af;
+  --shadow:0 1px 3px rgba(0,0,0,.06);
+  --shadow-lg:0 10px 30px rgba(0,0,0,.07);
+  --toggle-bg:#e2e8f0;--toggle-icon:#f59e0b;
+  --glass-border:rgba(99,102,241,.18);
+  --glass-bg:rgba(255,255,255,.65);
+  --hero-grad:linear-gradient(135deg,#6366f1,#22d3ee,#8b5cf6);
+  --tag-bg:rgba(99,102,241,.1);--tag-color:#8b5cf6;
+  --warn-bg:rgba(245,158,11,.08);--warn-border:#f59e0b;--warn-text:#92400e;
+  --warn-text2:#78350f;
+  --footer-color:#9ca3af;
+  --step-bg:rgba(99,102,241,.06);
+  --step-border:rgba(99,102,241,.2);
+  --code-bg:rgba(99,102,241,.08);--code-color:#8b5cf6;
+}
+
+[data-theme="dark"]{
+  --bg:#0a0f0d;--bg2:#0d1412;
+  --surface:rgba(19,31,26,.7);--surface-solid:#131f1a;
+  --border:#1e3a2f;--border2:#2d5a47;
+  --text:#d1fae5;--text2:#88a89a;--text3:#5a7a6c;
+  --shadow:0 1px 3px rgba(0,0,0,.3);
+  --shadow-lg:0 10px 30px rgba(0,0,0,.4);
+  --toggle-bg:#1e3a2f;--toggle-icon:#818cf8;
+  --glass-border:rgba(99,102,241,.15);
+  --glass-bg:rgba(99,102,241,.06);
+  --hero-grad:linear-gradient(135deg,#a78bfa,#22d3ee,#6366f1);
+  --tag-bg:rgba(99,102,241,.12);--tag-color:#a78bfa;
+  --warn-bg:rgba(245,158,11,.08);--warn-border:#b45309;--warn-text:#fbbf24;
+  --warn-text2:#fcd34d;
+  --footer-color:#3f4f46;
+  --step-bg:rgba(99,102,241,.04);
+  --step-border:rgba(99,102,241,.15);
+  --code-bg:rgba(99,102,241,.1);--code-color:#a78bfa;
+}
+
+html{scroll-behavior:smooth}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--text);overflow-x:hidden;
+  transition:background .35s,color .35s;
+}
+
+/* BG */
+.bg{position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 700px 500px at 15% 10%,rgba(99,102,241,.08),transparent),
+    radial-gradient(ellipse 500px 500px at 85% 80%,rgba(6,182,212,.06),transparent);
+  animation:drift 25s ease-in-out infinite alternate;
+}
+[data-theme="dark"] .bg{
+  background:
+    radial-gradient(ellipse 700px 500px at 15% 10%,rgba(99,102,241,.05),transparent),
+    radial-gradient(ellipse 500px 500px at 85% 80%,rgba(6,182,212,.03),transparent);
+}
+@keyframes drift{0%{transform:translate(0,0) scale(1)}100%{transform:translate(-20px,15px) scale(1.04)}}
+
+/* Glass */
+.glass{
+  background:var(--glass-bg);
+  backdrop-filter:blur(20px) saturate(180%);
+  -webkit-backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid var(--glass-border);
+  border-radius:var(--radius);
+  box-shadow:var(--shadow);
+  transition:background .35s,border-color .35s,box-shadow .35s,transform .25s;
+}
+.glass:hover{box-shadow:var(--shadow-lg)}
+
+/* Theme Toggle */
+.theme-toggle{
+  position:fixed;top:20px;right:24px;z-index:100;
+  width:52px;height:28px;border-radius:14px;
+  background:var(--toggle-bg);border:1px solid var(--border);
+  cursor:pointer;transition:all .3s;
+  display:flex;align-items:center;padding:0 4px;
+}
+.theme-toggle:hover{border-color:var(--accent)}
+.theme-toggle .knob{
+  width:20px;height:20px;border-radius:50%;
+  background:var(--toggle-icon);
+  transition:transform .3s,background .3s;
+  display:flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;
+  box-shadow:0 1px 4px rgba(0,0,0,.15);
+}
+[data-theme="dark"] .theme-toggle .knob{transform:translateX(24px)}
+
+/* Container */
+.container{position:relative;z-index:1;max-width:860px;margin:0 auto;padding:24px 20px}
+
+/* Topbar */
+.topbar{display:flex;align-items:center;gap:12px;padding:8px 0}
+.topbar a.back{color:var(--accent);text-decoration:none;font-weight:600;font-size:.9rem}
+.topbar a.back:hover{text-decoration:underline}
+
+/* Hero */
+.hero{text-align:center;padding:56px 0 40px}
+.hero h1{
+  font-size:clamp(2rem,5.5vw,3rem);font-weight:800;
+  background:var(--hero-grad);
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+  background-clip:text;line-height:1.3;
+  letter-spacing:-.02em;
+}
+.hero .subtitle{
+  margin-top:16px;font-size:1.05rem;color:var(--text2);
+  max-width:560px;margin-left:auto;margin-right:auto;line-height:1.7;
+}
+
+/* Prereq box */
+.prereq{
+  padding:16px 20px;margin-bottom:8px;font-size:.88rem;line-height:1.7;
+  color:var(--warn-text2);
+  border-left:3px solid var(--warn-border)!important;
+  background:var(--warn-bg)!important;
+}
+.prereq a{color:var(--accent);font-weight:600;text-decoration:none}
+.prereq a:hover{text-decoration:underline}
+
+/* Ext cards */
+.ext-list{display:grid;grid-template-columns:1fr;gap:16px;padding:28px 0}
+.ext-card{padding:26px;display:flex;gap:18px;align-items:flex-start}
+.ext-card:hover{transform:translateY(-3px)}
+.ext-icon{
+  flex:none;width:52px;height:52px;border-radius:14px;
+  display:flex;align-items:center;justify-content:center;
+  color:#fff;font-size:1.5rem;
+  box-shadow:0 4px 16px rgba(99,102,241,.3);
+}
+.ext-icon svg{width:26px;height:26px}
+.ext-body{flex:1;min-width:0}
+.ext-body h3{font-size:1.08rem;font-weight:700;color:var(--text);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ext-badge{
+  display:inline-block;padding:2px 12px;font-size:.72rem;font-weight:600;
+  border-radius:20px;background:var(--tag-bg);color:var(--tag-color);
+  border:1px solid var(--step-border);
+}
+.ext-badge.new{background:rgba(34,197,94,.12);color:#16a34a;border-color:rgba(34,197,94,.3)}
+[data-theme="dark"] .ext-badge.new{color:#4ade80}
+.ext-body p{font-size:.875rem;color:var(--text2);line-height:1.7;margin-top:8px}
+.ext-tags{margin-top:12px}
+.ext-tag{
+  display:inline-block;padding:2px 10px;font-size:.74rem;border-radius:20px;
+  background:var(--step-bg);color:var(--text2);
+  border:1px solid var(--step-border);margin:0 6px 6px 0;
+}
+.ext-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.ext-btn{
+  display:inline-flex;align-items:center;gap:7px;
+  height:42px;padding:0 20px;border-radius:11px;
+  font-size:.88rem;font-weight:600;text-decoration:none;cursor:pointer;
+  transition:all .25s;border:1px solid transparent;
+}
+.ext-btn svg{width:16px;height:16px;flex-shrink:0}
+.ext-btn-install{
+  color:#fff;background:linear-gradient(135deg,var(--accent),var(--cyan));
+  box-shadow:0 4px 16px rgba(99,102,241,.3);
+}
+.ext-btn-install:hover{transform:translateY(-2px);box-shadow:0 6px 24px rgba(99,102,241,.45)}
+.ext-btn-src{
+  color:var(--text);background:var(--glass-bg);
+  border-color:var(--glass-border);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+}
+.ext-btn-src:hover{border-color:var(--accent);color:var(--accent)}
+
+/* More placeholder */
+.ext-more{
+  padding:26px;text-align:center;color:var(--text3);font-size:.9rem;
+  border-style:dashed!important;background:transparent!important;
+  box-shadow:none!important;
+}
+.ext-more .icon{font-size:1.6rem;display:block;margin-bottom:8px;opacity:.6}
+
+/* Section title */
+.section-title{
+  font-size:1.5rem;font-weight:700;
+  margin:48px 0 4px;padding-left:14px;
+  border-left:3px solid var(--accent);
+  transition:border-color .3s;
+}
+
+/* Detail list */
+.detail{padding:24px;margin:20px 0}
+.detail h3{
+  font-size:1.05rem;font-weight:600;margin-bottom:14px;
+  color:var(--accent);display:flex;align-items:center;gap:8px;
+}
+.detail ul{list-style:none;padding:0}
+.detail li{
+  position:relative;padding:9px 14px 9px 34px;margin-bottom:6px;
+  border-radius:10px;background:var(--step-bg);
+  border:1px solid var(--step-border);
+  color:var(--text2);font-size:.88rem;line-height:1.6;
+}
+.detail li::before{
+  content:'✓';position:absolute;left:12px;top:9px;
+  color:var(--accent);font-weight:700;
+}
+.detail code{
+  background:var(--code-bg);color:var(--code-color);
+  padding:1px 7px;border-radius:5px;font-size:.84em;
+  font-family:"SF Mono","Fira Code",Consolas,monospace;
+}
+
+/* Footer */
+footer{text-align:center;padding:56px 0 32px;color:var(--footer-color);font-size:.8rem;transition:color .3s}
+footer a{color:var(--text3);text-decoration:none;margin:0 6px}
+footer a:hover{color:var(--text2)}
+footer .links{margin-bottom:8px}
+
+@media(max-width:640px){
+  .hero{padding:40px 0 28px}
+  .theme-toggle{top:12px;right:16px}
+  .ext-card{flex-direction:column}
+  .ext-btn{width:100%;justify-content:center}
+}
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="theme-toggle" onclick="toggleTheme()" title="切换亮暗模式">
+  <div class="knob" id="themeKnob" style="color:#fff"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div>
+</div>
+<div class="container">
+
+<div class="topbar"><a class="back" href="index.html">← 返回官网</a></div>
+
+<div class="hero">
+  <h1>拓展市场</h1>
+  <p class="subtitle">为「AI 网页助手 Pro」注入更多能力。所有拓展均为主脚本的附属脚本，安装后自动与主对话握手，工具直接进入 AI 的工具列表与设置开关页。</p>
+</div>
+
+<div class="prereq glass">
+  ⚠️ 安装任何拓展前，请先安装主脚本「<a href="https://hxtx-hi.github.io/AI-Web-Assistant/ai-assistant.user.js">AI 网页助手 Pro</a>」。拓展依赖主脚本开放的 <code style="background:var(--code-bg);color:var(--code-color);padding:1px 7px;border-radius:5px;font-size:.84em">registerTool</code> 注册接口，单独安装不会生效。
+</div>
+
+<h2 class="section-title">全部拓展</h2>
+
+<div class="ext-list">
+
+<div class="ext-card glass">
+  <div class="ext-icon" style="background:linear-gradient(135deg,#f59e0b,#f97316)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+  </div>
+  <div class="ext-body">
+    <h3>文件与工作区拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.0</span></h3>
+    <p>模仿 newapi 操练场的工作区：在持久化存储里开辟一块 AI 专属工作目录，AI 可以读写文本文档、生成并解析 Word / Excel 等 Office 文档、把网页长截图存入工作区并直接「看」里面的图片，还能在对话中把文件以卡片形式展示给你一键下载。你也能在面板的工作区抽屉里上传、查看、下载、删除文件。</p>
+    <div class="ext-tags">
+      <span class="ext-tag">读写文本 / Office</span>
+      <span class="ext-tag">长截图入库</span>
+      <span class="ext-tag">多模态识图</span>
+      <span class="ext-tag">对话内文件卡片</span>
+      <span class="ext-tag">用户上传 / 下载</span>
+    </div>
+    <div class="ext-btns">
+      <a class="ext-btn ext-btn-install" href="https://hxtx-hi.github.io/AI-Web-Assistant/ai-workspace.user.js"><svg width="16" height="16" viewBox="0 0 16 16" fill="#fff"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 立即安装</a>
+      <a class="ext-btn ext-btn-src" href="https://github.com/hxtx-hi/AI-Web-Assistant/blob/main/ai-workspace.user.js" target="_blank"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 查看源码</a>
+    </div>
+  </div>
+</div>
+
+<div class="ext-more glass">
+  <span class="icon">🧩</span>
+  更多拓展开发中，敬请期待……
+</div>
+
+</div>
+
+<h2 class="section-title">拓展说明</h2>
+
+<div class="detail glass">
+  <h3>文件与工作区拓展 · AI 工具一览</h3>
+  <ul>
+    <li><strong>写文本 / 读文本</strong> — 创建、覆盖、追加、读取工作区内的 .md / .txt 等文本文档</li>
+    <li><strong>写 Office / 读 Office</strong> — AI 传 Markdown 或表格文本，自动转成 Word（.doc）/ Excel（.xls），双击即可用 Office / WPS 打开；读取时提取纯文本回传</li>
+    <li><strong>存截图</strong> — 调用主脚本长截图能力，整页截图自动存入工作区</li>
+    <li><strong>读图片</strong> — 图片以多模态返回，AI 可直接「看」工作区里的图</li>
+    <li><strong>列文件 / 展示文件</strong> — 列出全部文件；在对话中渲染文件卡片（缩略 / 名称 + 一键下载）</li>
+    <li><strong>用户端抽屉</strong> — 面板头部文件夹按钮打开：文件列表（类型 / 大小 / 时间 + 容量统计）、上传（自动识别文本 / 图片 / 二进制）、查看（文本 / 图片 / Office 内嵌渲染）、下载、删除</li>
+  </ul>
+  <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
+    工作区存于脚本管理器持久化存储（命名空间 <code>aiwebassist_ws_</code>），仅存本地不上传；单文件 ≤ 2.5MB、总量 ≤ 4.5MB 自动预警，截图不入主对话历史，不会撑爆存储。装好后打开主脚本 <code>设置 → 工具</code>，可看到 16 个工具开关（8 内置 + 8 工作区），可逐项关闭。
+  </p>
+</div>
+
+<footer>
+<div class="links">
+  <a href="index.html">官网首页</a>·
+  <a href="https://github.com/hxtx-hi/AI-Web-Assistant" target="_blank">GitHub</a>·
+  <a href="https://github.com/hxtx-hi" target="_blank">作者主页</a>
+</div>
+<p>AI Web Assistant Pro · MIT License · Made with <svg width="12" height="12" viewBox="0 0 24 24" fill="#ef4444" style="vertical-align:middle"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></p>
+</footer>
+
+</div>
+<script>
+function toggleTheme(){
+  var sunSVG='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  var moonSVG='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const html=document.documentElement;
+  const next=html.getAttribute('data-theme')==='light'?'dark':'light';
+  html.setAttribute('data-theme',next);
+  document.getElementById('themeKnob').innerHTML=next==='light'?sunSVG:moonSVG;
+  localStorage.setItem('aia-theme',next);
+}
+(function(){
+  var sunSVG='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  var moonSVG='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const saved=localStorage.getItem('aia-theme');
+  if(saved){document.documentElement.setAttribute('data-theme',saved);document.getElementById('themeKnob').innerHTML=saved==='light'?sunSVG:moonSVG;}
+})();
+</script>
+</body>
+</html>
