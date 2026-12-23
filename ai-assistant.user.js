@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.0
+// @version      2.6.1
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
  * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
  * - v2.5.8：设置弹窗改为固定尺寸白色弹层（手机底部弹出 / 桌面居中）+ 左侧导航 + 36×20 药丸开关（风格对齐 aichat，主题色仅作强调色）；删除设置页所有括号说明与冗余提示文案，取消/保存按钮合并为右上角 ✕ 保存并关闭；整体界面改为白色实底风格（面板/头部/消息区/输入区/抽屉），AI 气泡浅灰实底；修复设置 ✕ 图标无描边不可见的问题；关闭态面板/悬浮球挂 visibility:hidden 彻底移出合成层，渲染缓存 _ghtml/_gsig 不再随持久化落盘（空闲卡顿优化）
  * - v2.5.7：修复长上下文界面卡顿——持久化改为 180ms 防抖 + 关键点强制落盘（避免每个工具结果全量双写 GM/localStorage）；已定稿历史消息缓存渲染 HTML + 前缀 DOM 复用（只重建变化部分）；工具详情与截图 base64 改为展开时按需生成；流式增量按帧节流；Markdown 列表正则改线性扫描消除 O(n²) 回溯
@@ -528,7 +529,25 @@
   } };
 
   /* 动态工具集：网页搜索可在设置中关闭（部分网关拦截 Exa 会卡住）；
-     设置→工具 标签页可逐项关闭每个工具（toolToggles 缺省视为开启） */
+     设置→工具 标签页可逐项关闭每个工具（toolToggles 缺省视为开启）；
+     附属脚本经 registerTool 注入的外部工具一并参与注入 / 开关 / 执行 */
+  var EXT_TOOLS = []; // [{ def:{type:'function',function:{...}}, exec:fn(args)=>Promise, meta:{label,desc} }]
+  function registerTool(def, exec, meta) {
+    if (!def || !def.function || !def.function.name || typeof exec !== 'function') return false;
+    for (var i = 0; i < EXT_TOOLS.length; i++) {
+      if (EXT_TOOLS[i].def.function.name === def.function.name) EXT_TOOLS.splice(i, 1);
+    }
+    EXT_TOOLS.push({ def: def, exec: exec, meta: meta || {} });
+    return true;
+  }
+  function toolLabelOf(name) {
+    if (TOOL_LABEL[name]) return TOOL_LABEL[name];
+    for (var i = 0; i < EXT_TOOLS.length; i++) {
+      var f = EXT_TOOLS[i].def && EXT_TOOLS[i].def.function;
+      if (f && f.name === name) return (EXT_TOOLS[i].meta && EXT_TOOLS[i].meta.label) || name;
+    }
+    return name;
+  }
   function activeTools(cfg) {
     var tt = cfg.toolToggles || {};
     var list = TOOLS.filter(function (t) {
@@ -537,6 +556,9 @@
       return !(n === 'web_search' && cfg.enableWebSearch === false);
     });
     if (cfg.cremator && tt.necromancy !== false) list = list.concat([NECRO_TOOL]);
+    EXT_TOOLS.forEach(function (et) {
+      if (et.def && et.def.function && tt[et.def.function.name] !== false) list.push(et.def);
+    });
     return list;
   }
 
@@ -913,6 +935,17 @@
   function executeTool(name, args) {
     args = args || {};
     try {
+      /* 附属脚本注册的外部工具：exec 返回字符串或对象（对象自动 JSON 化；
+         结果含 images 字段时由主链路自动拆出多模态图片，含 wsFile 字段时渲染文件卡片） */
+      for (var xi = 0; xi < EXT_TOOLS.length; xi++) {
+        var xf = EXT_TOOLS[xi].def && EXT_TOOLS[xi].def.function;
+        if (xf && xf.name === name) {
+          var xr = EXT_TOOLS[xi];
+          return Promise.resolve().then(function () { return xr.exec(args); })
+            .then(function (r) { return (typeof r === 'string') ? r : JSON.stringify(r); })
+            .catch(function (e) { return JSON.stringify({ success: false, error: String(e && e.message || e) }); });
+        }
+      }
       if (name === 'read_page') {
         var selErr = '';
         if (args.selector) { try { if (!document.querySelector(args.selector)) selErr = '未找到选择器 ' + args.selector; } catch (e) { selErr = '选择器无效：' + args.selector; } }
@@ -1670,13 +1703,20 @@
         var tomb = null;
         try { var pj = JSON.parse(body); if (pj && pj.tombstone) tomb = pj; } catch (e) {}
         if (tomb) {
-          return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(TOOL_LABEL[tomb.tool] || tomb.tool || t.name || '') + '</b> ' +
+          return '<div class="aa-titem aa-tomb"><b><span class="aa-ti">已焚化</span> ' + esc(toolLabelOf(tomb.tool) || tomb.tool || t.name || '') + '</b> ' +
             esc(tomb.reason || '') + ' · 召回ID <code>' + esc(tomb.recallId || '') + '</code>（可凭 necromancy 取回原文，原 ' + (tomb.chars || 0) + ' 字符）</div>';
         }
+        // 附属脚本文件卡片：工具结果含 wsFile 字段时渲染可下载/预览的文件卡（由附属脚本提供 fileCard 渲染器）
+        try {
+          var pj2 = JSON.parse(body);
+          if (pj2 && pj2.wsFile && W.AIWorkspace && typeof W.AIWorkspace.fileCard === 'function') {
+            return '<div class="aa-titem"><b>' + esc(toolLabelOf(t.name)) + '</b>' + W.AIWorkspace.fileCard(pj2.wsFile.name) + '</div>';
+          }
+        } catch (e) {}
         try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (e) {}
         var shot = shotMap[t.toolCallId];
         var shotHtml = shot ? '<img class="aa-shot" src="' + shot + '" alt="网页长截图" loading="lazy">' : '';
-        return '<div class="aa-titem"><b>' + esc(TOOL_LABEL[t.name] || t.name) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
+        return '<div class="aa-titem"><b>' + esc(toolLabelOf(t.name)) + '</b><pre>' + esc(body) + '</pre>' + shotHtml + '</div>';
       }).join('');
     }
     function fillToolDetail(row) {
@@ -1718,7 +1758,7 @@
           if (burned) fail = false;
           stat = fail ? '<span class="aa-tstat err"></span>' : '<span class="aa-tstat ok"></span>';
         }
-        var label = (burned ? '已焚化·' : '') + (TOOL_LABEL[t.name] || t.name);
+        var label = (burned ? '已焚化·' : '') + toolLabelOf(t.name);
         var dur = t.running ? '<span class="aa-tdur">…</span>' : ((t.dur != null) ? '<span class="aa-tdur">' + t.dur + 's</span>' : '');
         return '<div class="aa-tcard"><div class="aa-trow" data-tool-toggle data-tid="' + esc(tid) + '">' +
           stat + '<span class="aa-tname">' + esc(label) + '</span>' +
@@ -2030,11 +2070,11 @@
         if (m.role === 'user') return '[用户] ' + (m.content || '');
         if (m.role === 'summary') return '[早期摘要] ' + (m.text || '');
         if (m.role === 'assistant') {
-          var t = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return TOOL_LABEL[x.name] || x.name; }).join('、') + '）' : '';
+          var t = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return toolLabelOf(x.name); }).join('、') + '）' : '';
           return '[助手' + t + '] ' + msgBrief(m);
         }
         if (m.role === 'tool') {
-          var tool = TOOL_LABEL[m.name] || m.name || '工具';
+          var tool = toolLabelOf(m.name);
           return '[工具结果·' + tool + '] ' + msgBrief(m);
         }
         return '';
@@ -2104,7 +2144,7 @@
         return Promise.resolve(autoBurn > 0);
       }
       var table = rest.map(function (m, i) {
-        return (i + 1) + '. [' + (TOOL_LABEL[m.name] || m.name) + '] ' + estimateTk(m.content) + 'tk · 开头: ' + (m.content || '').slice(0, 80).replace(/\s+/g, ' ') + ' · 结尾: ' + (m.content || '').slice(-60).replace(/\s+/g, ' ');
+        return (i + 1) + '. [' + (toolLabelOf(m.name)) + '] ' + estimateTk(m.content) + 'tk · 开头: ' + (m.content || '').slice(0, 80).replace(/\s+/g, ' ') + ' · 结尾: ' + (m.content || '').slice(-60).replace(/\s+/g, ' ');
       }).join('\n');
       toastMsg('记忆焚化工判定中…');
       return simpleChat([
@@ -2378,7 +2418,7 @@
                 if (GEN.aborted) return; // 停止后不再执行剩余工具
                 var args = {};
                 try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
-                toastMsg('正在执行：' + (TOOL_LABEL[tc.function.name] || tc.function.name));
+                toastMsg('正在执行：' + (toolLabelOf(tc.function.name)));
                 // 先推送「执行中」条目：工具卡片行显示旋转状态点（DeepSeek Harness 风格）
                 var disp = { name: tc.function.name, toolCallId: tc.id, content: '', args: tc.function.arguments, running: true };
                 placeholder.tools.push(disp);
@@ -2523,14 +2563,23 @@
       get: function () { return pendingCfg ? (pendingCfg.searchProvider || 'exa-free') : 'exa-free'; },
       set: function (v) { pendingCfg.searchProvider = v; }
     });
-    /* 设置→工具：每个工具独立开关（关闭后不再注入给 AI） */
+    /* 设置→工具：内置工具 + 附属脚本注册的外部工具，每个独立开关（关闭后不再注入给 AI） */
     function renderToolSwitches() {
       var tt = (pendingCfg && pendingCfg.toolToggles) || {};
-      $('#s-tools').innerHTML = Object.keys(TOOL_DESC).map(function (k) {
+      var html = Object.keys(TOOL_DESC).map(function (k) {
         var on = tt[k] !== false;
         return '<div class="aa-row"><div class="aa-toolinfo"><div>' + TOOL_DESC[k].name + '</div><div class="aa-desc">' + TOOL_DESC[k].d + '</div></div>' +
           '<button class="aa-switch' + (on ? ' on' : '') + '" data-tool="' + k + '"><span class="aa-knob"></span></button></div>';
       }).join('');
+      EXT_TOOLS.forEach(function (et) {
+        var f = et.def && et.def.function;
+        if (!f) return;
+        var on = tt[f.name] !== false;
+        html += '<div class="aa-row"><div class="aa-toolinfo"><div>' + esc((et.meta && et.meta.label) || f.name) + '</div>' +
+          ((et.meta && et.meta.desc) ? '<div class="aa-desc">' + esc(et.meta.desc) + '</div>' : '') + '</div>' +
+          '<button class="aa-switch' + (on ? ' on' : '') + '" data-tool="' + esc(f.name) + '"><span class="aa-knob"></span></button></div>';
+      });
+      $('#s-tools').innerHTML = html;
     }
     function renderModelChips(models) {
       $('#s-models').innerHTML = models.map(function (m, i) {
@@ -2717,12 +2766,18 @@
     /* ============ 对外接口 ============ */
     W.AIAssistant = {
       open: openPanel, close: closePanel, openSettings: openSettings,
+      registerTool: registerTool,
+      execTool: executeTool,
+      captureScreenshot: captureLongScreenshot,
+      toast: toastMsg,
       send: function (t) { input.value = t; doSend(); },
       getState: function () { return { conversations: conversations, currentId: currentId, config: getConfig() }; },
       seedDemo: function () { seedDemo(); },
       resume: tryResume,
       _typing: false
     };
+    // 通知附属脚本：主脚本 UI 与注册接口就绪（加载顺序无关的握手）
+    try { W.dispatchEvent(new CustomEvent('aa:ready', { detail: { api: W.AIAssistant } })); } catch (e) {}
     // 页面加载后自动检测续接标记（AI 跳转 / 点击换页场景）
     tryResume();
   }

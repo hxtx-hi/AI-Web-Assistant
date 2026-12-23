@@ -1,0 +1,499 @@
+// ==UserScript==
+// @name         AI 网页助手 - 文件与工作区拓展
+// @namespace    https://workbuddy.cn/ai-assistant-workspace
+// @version      1.0.0
+// @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（doc/xls）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
+// @author       WorkBuddy
+// @match        http://*/*
+// @match        https://*/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+/*
+ * 文件与工作区拓展 v1.0.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
+ *
+ * 与主脚本的协作方式（两个油猴脚本互相调用）：
+ * - 同页运行共享 window：主脚本暴露 window.AIAssistant.registerTool(def, exec, meta) 开放工具注册接口；
+ *   本脚本无论先加载还是后加载，均通过轮询 + 监听 aa:ready 事件握手，把 9 个工作区工具注入主对话。
+ * - 注入的工具自动进入：AI 工具列表（模型可调用）、设置→工具 开关页、执行链路与终端风卡片展示。
+ * - 工具结果含 images 字段时主脚本自动拆出多模态图片（AI 可直接"看"），含 wsFile 字段时自动渲染
+ *   可下载/预览的文件卡片（渲染器由本脚本经 window.AIWorkspace.fileCard 提供）。
+ *
+ * 工作区（持久化目录）：
+ * - 存储于 localStorage 命名空间 aiwebassist_ws_（同时镜像 GM_setValue），即"持久化区里的工作目录"；
+ * - 单文件上限 2.5MB、总容量 4.5MB（localStorage 配额安全线），文本类另限 200KB；
+ * - Office 文档采用 Word/Excel 原生兼容的 HTML 格式（.doc/.xls，双击即可用 Office/WPS 打开），AI 写入
+ *   时传 Markdown/表格文本，由本脚本转成 doc/xls；读取时提取纯文本返回。
+ *
+ * 用户功能（面板头部「工作区」按钮）：
+ * - 文件列表（名称/类型/大小/时间 + 占用统计）、上传（多选，自动识别文本/图片/二进制）、
+ *   查看（文本高亮预览 / 图片 / Office 渲染）、下载、删除。
+ */
+(function () {
+  'use strict';
+
+  var W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+  var NS = 'aiwebassist_ws_';
+  var MAX_FILE = 2.5 * 1024 * 1024;   // 单文件上限
+  var MAX_TEXT = 200 * 1024;          // 文本类上限
+  var MAX_TOTAL = 4.5 * 1024 * 1024;  // 工作区总容量
+
+  /* ============ 工作区存储层（localStorage 为主，GM 镜像） ============ */
+  function loadAll() {
+    try { return JSON.parse(W.localStorage.getItem(NS + 'files') || '{}'); } catch (e) { return {}; }
+  }
+  function saveAll(map) {
+    var s = JSON.stringify(map);
+    try { W.localStorage.setItem(NS + 'files', s); } catch (e) { return false; }
+    try { if (typeof GM_setValue === 'function') GM_setValue(NS + 'files', map); } catch (e) {}
+    return true;
+  }
+  function totalSize(map) {
+    var n = 0;
+    for (var k in map) n += (map[k].size || 0);
+    return n;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    });
+  }
+  function fmtSize(n) {
+    if (n < 1024) return n + 'B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + 'KB';
+    return (n / 1048576).toFixed(2) + 'MB';
+  }
+  function fmtTime(ts) {
+    var d = new Date(ts || Date.now());
+    function p(x) { return (x < 10 ? '0' : '') + x; }
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function get(name) { return loadAll()[String(name || '')] || null; }
+  function put(name, rec) {
+    name = String(name || '').trim().replace(/^\/+/, '');
+    if (!name) return { err: '文件名不能为空' };
+    if (name.length > 120) return { err: '文件名过长' };
+    if (!rec || !rec.data) return { err: '内容为空' };
+    var map = loadAll();
+    var prev = map[name];
+    var budget = MAX_TOTAL - totalSize(map) + (prev ? (prev.size || 0) : 0);
+    if (rec.size > MAX_FILE) return { err: '文件超过单文件上限 ' + fmtSize(MAX_FILE) };
+    if (rec.size > budget) return { err: '工作区空间不足（已用 ' + fmtSize(totalSize(map)) + ' / ' + fmtSize(MAX_TOTAL) + '），请先删除部分文件' };
+    rec.name = name;
+    rec.ts = Date.now();
+    map[name] = rec;
+    if (!saveAll(map)) return { err: '存储写入失败（可能超出浏览器配额）' };
+    return { ok: true, name: name, size: rec.size, total: totalSize(map) };
+  }
+  function remove(name) {
+    var map = loadAll();
+    if (!(name in map)) return { err: '文件不存在' };
+    delete map[name];
+    saveAll(map);
+    return { ok: true };
+  }
+
+  /* ============ 类型识别 ============ */
+  var TEXT_EXT = ['txt', 'md', 'json', 'csv', 'log', 'js', 'css', 'html', 'htm', 'xml', 'yaml', 'yml', 'tsv', 'ini', 'conf'];
+  function extOf(name) {
+    var m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+  function mimeOf(name) {
+    var e = extOf(name), M = {
+      txt: 'text/plain', md: 'text/plain', json: 'application/json', csv: 'text/csv', tsv: 'text/tab-separated-values',
+      log: 'text/plain', js: 'text/javascript', css: 'text/css', html: 'text/html', htm: 'text/html', xml: 'text/xml',
+      doc: 'application/msword', xls: 'application/vnd.ms-excel',
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+      pdf: 'application/pdf'
+    };
+    return M[e] || 'application/octet-stream';
+  }
+  function kindOf(name, mime) {
+    if (/^image\//.test(mime || '')) return 'image';
+    var e = extOf(name);
+    if (e === 'doc' || e === 'xls') return 'office';
+    if ((mime && /text|json|xml|javascript/.test(mime)) || TEXT_EXT.indexOf(e) !== -1 || !e) return 'text';
+    return 'binary';
+  }
+  function dataUri(rec) {
+    if (rec.kind === 'image') return rec.data; // dataURL
+    return 'data:' + rec.mime + ';charset=utf-8,' + encodeURIComponent(rec.data);
+  }
+
+  /* ============ Office 文档（Word/Excel 兼容 HTML 格式） ============ */
+  function mdLite(s) {
+    return esc(s)
+      .replace(/^###\s?(.+)$/gm, '<h3>$1</h3>')
+      .replace(/^##\s?(.+)$/gm, '<h2>$1</h2>')
+      .replace(/^#\s?(.+)$/gm, '<h1>$1</h1>')
+      .replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
+  function toWordHtml(content) {
+    var c = String(content || '');
+    if (/^\s*</.test(c)) return c; // AI 直接给了 HTML 则原样使用
+    return '<html><head><meta charset="utf-8"><title>doc</title></head>' +
+      '<body style="font-family:' + "'Microsoft YaHei',sans-serif" + ';font-size:14px;line-height:1.7">' + mdLite(c) + '</body></html>';
+  }
+  function toExcelHtml(content) {
+    var lines = String(content || '').split('\n').filter(function (l) { return l.trim(); });
+    var rows = lines.map(function (l) {
+      var cells = l.indexOf('\t') !== -1 ? l.split('\t') : (l.indexOf('|') !== -1 ? l.split('|').filter(function (c, i, a) { return !(i === 0 && !c.trim()) && !(i === a.length - 1 && !c.trim()); }) : [l]);
+      return '<tr>' + cells.map(function (c) {
+        return '<td style="border:1px solid #999;padding:4px 8px">' + esc(c.trim()) + '</td>';
+      }).join('') + '</tr>';
+    }).join('');
+    return '<html><head><meta charset="utf-8"><title>xls</title></head>' +
+      '<body><table border="1" style="border-collapse:collapse;font-size:13px">' + rows + '</table></body></html>';
+  }
+  function officeToText(rec) {
+    try {
+      var doc = new DOMParser().parseFromString(rec.data, 'text/html');
+      var body = doc.body || doc.documentElement;
+      var blocks = body.querySelectorAll('tr,br,p,div,h1,h2,h3,li');
+      for (var i = 0; i < blocks.length; i++) {
+        if (blocks[i].tagName === 'BR') { if (blocks[i].parentNode) blocks[i].parentNode.insertBefore(doc.createTextNode('\n'), blocks[i]); }
+        else blocks[i].appendChild(doc.createTextNode('\n'));
+      }
+      return (body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+    } catch (e) { return rec.data; }
+  }
+
+  /* ============ 对话内文件卡片（主脚本 renderToolRows 回调） ============ */
+  function fileCard(name) {
+    var rec = get(name);
+    if (!rec) return '<div style="font-size:12px;color:#9ca3af">（工作区文件不存在或已删除）</div>';
+    var dl = '<a href="' + dataUri(rec) + '" download="' + esc(name) + '" style="color:var(--aa-c1,#4f7cff);font-size:12px;text-decoration:none;font-weight:600">⬇ 下载 ' + esc(name) + '（' + fmtSize(rec.size) + '）</a>';
+    if (rec.kind === 'image') {
+      return '<div style="margin:6px 0 2px"><img src="' + rec.data + '" alt="' + esc(name) + '" style="max-width:100%;max-height:200px;object-fit:contain;border-radius:8px;border:1px solid rgba(0,0,0,.08);display:block;margin-bottom:5px">' + dl + '</div>';
+    }
+    return '<div style="margin:6px 0 2px;padding:8px 10px;border:1px solid rgba(0,0,0,.08);border-radius:8px;background:#f7f8fa">' +
+      '<div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:4px">' + esc(name) + '</div>' +
+      '<div style="font-size:11px;color:#9ca3af;margin-bottom:5px">' + (rec.kind === 'office' ? 'Office 文档' : '文本文件') + ' · ' + fmtSize(rec.size) + ' · ' + fmtTime(rec.ts) + '</div>' + dl + '</div>';
+  }
+
+  /* ============ AI 工具定义与实现 ============ */
+  function def(name, desc, params, required) {
+    return { type: 'function', function: { name: name, description: desc, parameters: { type: 'object', properties: params || {}, required: required || [] } } };
+  }
+  function execWsWriteText(a) {
+    var name = String(a.name || ''), modeAppend = !!a.append;
+    var old = modeAppend ? ((get(name) && get(name).kind === 'text') ? get(name).data : '') : '';
+    var data = old + String(a.content == null ? '' : a.content);
+    if (!data.trim()) return { success: false, error: '写入内容为空' };
+    if (data.length > MAX_TEXT) return { success: false, error: '文本超过 ' + fmtSize(MAX_TEXT) + ' 上限' };
+    var r = put(name, { kind: 'text', mime: 'text/plain', size: data.length, data: data });
+    return r.err ? { success: false, error: r.err } : { success: true, file: r.name, size: r.size, op: modeAppend ? '追加' : (old ? '覆盖（原内容已存在）' : '创建'), workspace: fmtSize(r.total) + ' / ' + fmtSize(MAX_TOTAL) };
+  }
+  function execWsReadText(a) {
+    var rec = get(a.name);
+    if (!rec) return { success: false, error: '文件不存在：' + a.name };
+    if (rec.kind !== 'text') return { success: false, error: '不是文本文档（实际类型：' + rec.kind + '），Office 文档请用 ws_read_office，图片请用 ws_read_image' };
+    return { success: true, file: rec.name, size: rec.size, content: rec.data };
+  }
+  function execWsList() {
+    var map = loadAll();
+    var files = Object.keys(map).map(function (k) {
+      var r = map[k];
+      return { name: r.name, kind: r.kind, size: r.size, time: fmtTime(r.ts) };
+    }).sort(function (a, b) { return (b.time || '') < (a.time || '') ? 0 : 1; });
+    return { success: true, count: files.length, usage: fmtSize(totalSize(map)) + ' / ' + fmtSize(MAX_TOTAL), files: files };
+  }
+  function execWsWriteOffice(a) {
+    var kind = String(a.kind || '').toLowerCase() === 'xls' ? 'xls' : 'doc';
+    var name = String(a.name || '');
+    if (!name) return { success: false, error: '文件名不能为空' };
+    if (extOf(name) !== kind) name += '.' + kind;
+    var html = kind === 'xls' ? toExcelHtml(a.content) : toWordHtml(a.content);
+    var r = put(name, { kind: 'office', mime: mimeOf(name), size: html.length, data: html, officeKind: kind });
+    return r.err ? { success: false, error: r.err } : { success: true, file: r.name, size: r.size, op: '已生成 ' + (kind === 'xls' ? 'Excel(.xls)' : 'Word(.doc)') + ' 文档，用户可在工作区下载打开' };
+  }
+  function execWsReadOffice(a) {
+    var rec = get(a.name);
+    if (!rec) return { success: false, error: '文件不存在：' + a.name };
+    if (rec.kind !== 'office') return { success: false, error: '不是 Office 文档（实际类型：' + rec.kind + '）' };
+    return { success: true, file: rec.name, officeKind: rec.officeKind, content: officeToText(rec) };
+  }
+  function execWsSaveImage() {
+    if (!W.AIAssistant || typeof W.AIAssistant.captureScreenshot !== 'function') return Promise.resolve({ success: false, error: '主脚本不支持截图（需 AI 网页助手 Pro ≥ 2.6.1）' });
+    return Promise.resolve().then(function () { return W.AIAssistant.captureScreenshot(); }).then(function (raw) {
+      var j = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+      var img = j && j.images && j.images[0];
+      if (!img) return { success: false, error: '截图生成失败' };
+      var name = '截图_' + new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-') + '.png';
+      var r = put(name, { kind: 'image', mime: 'image/png', size: img.length, data: img });
+      if (r.err) return { success: false, error: r.err };
+      return { success: true, file: r.name, size: r.size, note: '长截图已保存到工作区，可用 ws_read_image 查看、ws_show_file 展示给用户', workspace: fmtSize(r.total) + ' / ' + fmtSize(MAX_TOTAL) };
+    }).catch(function (e) { return { success: false, error: '截图失败：' + (e && e.message || e) }; });
+  }
+  function execWsReadImage(a) {
+    var rec = get(a.name);
+    if (!rec) return { success: false, error: '文件不存在：' + a.name };
+    if (rec.kind !== 'image') return { success: false, error: '不是图片文件（实际类型：' + rec.kind + '）' };
+    // images 字段由主脚本自动拆出为多模态内容，AI 可直接查看图片
+    return { success: true, file: rec.name, size: rec.size, images: [rec.data], note: '图片已附在本结果中，可直接观察图片内容' };
+  }
+  function execWsShowFile(a) {
+    var rec = get(a.name);
+    if (!rec) return { success: false, error: '文件不存在：' + a.name };
+    return { success: true, wsFile: { name: rec.name, kind: rec.kind, size: rec.size }, note: '已在对话中展示文件卡片，用户可下载或查看' };
+  }
+
+  var WS_TOOLS = [
+    { def: def('ws_write_text', '在工作区创建或写入文本文档（.txt/.md 等）。已存在同名文件时默认覆盖，append=true 则在末尾追加。',
+      { name: { type: 'string', description: '文件名，如 notes.md' }, content: { type: 'string', description: '要写入的文本内容' }, append: { type: 'boolean', description: '是否追加到末尾，默认 false 覆盖' } }, ['name', 'content']),
+      exec: execWsWriteText, meta: { label: '写文本', desc: '创建 / 覆盖 / 追加工作区文本文档' } },
+    { def: def('ws_read_text', '读取工作区文本文档的完整内容。',
+      { name: { type: 'string', description: '文件名' } }, ['name']),
+      exec: execWsReadText, meta: { label: '读文本', desc: '读取工作区文本文档内容' } },
+    { def: def('ws_list_files', '列出工作区中的全部文件（名称 / 类型 / 大小 / 时间）。',
+      {}),
+      exec: execWsList, meta: { label: '列文件', desc: '列出工作区全部文件' } },
+    { def: def('ws_write_office', '在工作区创建 Word(.doc) 或 Excel(.xls) 文档（Office 兼容格式，用户可直接下载用 Office/WPS 打开）。doc 传 Markdown 或纯文本；xls 传表格文本，每行一条记录，单元格用 Tab 或 | 分隔。',
+      { name: { type: 'string', description: '文件名（自动补 .doc/.xls 后缀）' }, kind: { type: 'string', description: 'doc 或 xls', enum: ['doc', 'xls'] }, content: { type: 'string', description: '文档内容' } }, ['name', 'kind', 'content']),
+      exec: execWsWriteOffice, meta: { label: '写 Office', desc: '创建 Word(.doc) / Excel(.xls) 文档' } },
+    { def: def('ws_read_office', '读取工作区 Office 文档的纯文本内容。',
+      { name: { type: 'string', description: '文件名' } }, ['name']),
+      exec: execWsReadOffice, meta: { label: '读 Office', desc: '读取 doc / xls 文档文本内容' } },
+    { def: def('ws_save_image', '把当前网页的长截图保存到工作区（图片文件），供后续读取、展示或下载。',
+      {}),
+      exec: execWsSaveImage, meta: { label: '存截图', desc: '长截图保存为工作区图片' } },
+    { def: def('ws_read_image', '读取工作区图片并以多模态图片返回，可直接观察图片内容。',
+      { name: { type: 'string', description: '文件名' } }, ['name']),
+      exec: execWsReadImage, meta: { label: '读图片', desc: '读取工作区图片供 AI 查看' } },
+    { def: def('ws_show_file', '在对话中把工作区文件展示给用户（渲染为可下载/预览的文件卡片）。',
+      { name: { type: 'string', description: '文件名' } }, ['name']),
+      exec: execWsShowFile, meta: { label: '展示文件', desc: '在对话中展示文件卡片给用户' } }
+  ];
+
+  /* ============ 对外桥（fileCard 由主脚本渲染文件卡片时回调） ============ */
+  W.AIWorkspace = {
+    list: function () { return execWsList(); },
+    get: get,
+    save: put,
+    remove: remove,
+    fileCard: fileCard
+  };
+
+  /* ============ 用户 UI：面板头部「工作区」按钮 + 文件管理抽屉 ============ */
+  var FOLDER_SVG = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  var ICON_WS_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  var KIND_LABEL = { text: '文本', image: '图片', office: 'Office', binary: '文件' };
+
+  function injectStyle() {
+    var css = '' +
+      '#aa-ws{position:absolute;inset:0;z-index:12;display:none;}' +
+      '#aa-ws.open{display:flex;}' +
+      '#aa-ws .aa-ws-mask{position:absolute;inset:0;background:rgba(0,0,0,.36);}' +
+      '#aa-ws .aa-ws-card{position:relative;margin:auto;width:340px;max-width:calc(100% - 24px);max-height:calc(100% - 40px);background:#fff;border-radius:18px;box-shadow:0 18px 56px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;}' +
+      '#aa-ws-head{display:flex;align-items:center;gap:8px;padding:13px 14px 10px;flex-shrink:0;}' +
+      '#aa-ws-head b{font-size:15px;color:#0f1115;flex:1;}' +
+      '#aa-ws-usage{font-size:11px;color:#9ca3af;flex:none;}' +
+      '#aa-ws-x{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:#f1f3f5;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
+      '#aa-ws-x svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;}' +
+      '#aa-ws-list{flex:1;overflow-y:auto;padding:0 14px 8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
+      '.aa-ws-row{display:flex;align-items:center;gap:8px;padding:10px 2px;border-bottom:1px solid rgba(0,0,0,.06);}' +
+      '.aa-ws-row .aa-ws-ico{width:30px;height:30px;flex:none;border-radius:8px;background:rgba(var(--aa-c1-rgb,.2),.1);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--aa-c1,#4f7cff);font-weight:700;}' +
+      '.aa-ws-row .aa-ws-meta{flex:1;min-width:0;}' +
+      '.aa-ws-row .aa-ws-name{font-size:13px;color:#0f1115;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+      '.aa-ws-row .aa-ws-sub{font-size:11px;color:#9ca3af;margin-top:2px;}' +
+      '.aa-ws-row .aa-ws-act{flex:none;display:flex;gap:4px;}' +
+      '.aa-ws-row .aa-ws-act button{border:0;background:transparent;color:#4f7cff;font-size:12px;padding:4px 5px;cursor:pointer;border-radius:6px;}' +
+      '.aa-ws-row .aa-ws-act button.del{color:#ef4444;}' +
+      '.aa-ws-row .aa-ws-act button:active{background:rgba(0,0,0,.06);}' +
+      '#aa-ws-empty{padding:30px 0;text-align:center;font-size:13px;color:#9ca3af;}' +
+      '#aa-ws-foot{padding:10px 14px 13px;border-top:1px solid rgba(0,0,0,.07);flex-shrink:0;display:flex;gap:8px;}' +
+      '#aa-ws-foot button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(0,0,0,.1);background:#fff;font-size:13px;cursor:pointer;color:#374151;}' +
+      '#aa-ws-foot button.primary{background:var(--aa-c1,#4f7cff);color:#fff;border-color:var(--aa-c1);}' +
+      '#aa-ws-view{position:absolute;inset:0;background:#fff;display:none;flex-direction:column;}' +
+      '#aa-ws-view.open{display:flex;}' +
+      '#aa-ws-vhead{display:flex;align-items:center;gap:8px;padding:13px 14px;border-bottom:1px solid rgba(0,0,0,.07);flex-shrink:0;}' +
+      '#aa-ws-vname{flex:1;min-width:0;font-size:14px;font-weight:600;color:#0f1115;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+      '#aa-ws-vdl{border:0;background:rgba(var(--aa-c1-rgb,.2),.12);color:var(--aa-c1,#4f7cff);font-size:12px;padding:7px 10px;border-radius:8px;cursor:pointer;flex:none;}' +
+      '#aa-ws-vback{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:#f1f3f5;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
+      '#aa-ws-vback svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;}' +
+      '#aa-ws-vbody{flex:1;overflow:auto;padding:12px 14px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
+      '#aa-ws-vbody pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.7;color:#1f2937;font-family:ui-monospace,Menlo,Consolas,monospace;}' +
+      '#aa-ws-vbody img{max-width:100%;border-radius:8px;display:block;}' +
+      '#aa-ws-vbody iframe{width:100%;height:100%;border:1px solid rgba(0,0,0,.08);border-radius:8px;background:#fff;}' +
+      '#aa-ws-vbody .aa-ws-bin{font-size:13px;color:#6b7280;text-align:center;padding:40px 0;}';
+    var st = document.createElement('style');
+    st.textContent = css;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function injectUI() {
+    var panel = document.getElementById('aa-panel');
+    var head = document.getElementById('aa-head');
+    if (!panel || !head || document.getElementById('aa-ws')) return;
+    injectStyle();
+
+    var btn = document.createElement('button');
+    btn.className = 'aa-ib'; btn.id = 'aa-wsbtn'; btn.title = '工作区';
+    btn.innerHTML = FOLDER_SVG;
+    head.insertBefore(btn, head.lastElementChild); // 插到关闭键之前
+
+    var root = document.createElement('div');
+    root.id = 'aa-ws';
+    root.innerHTML = '' +
+      '<div class="aa-ws-mask" id="aa-ws-mask"></div>' +
+      '<div class="aa-ws-card">' +
+        '<div id="aa-ws-head"><b>工作区</b><span id="aa-ws-usage"></span><button id="aa-ws-x" title="关闭">' + ICON_WS_CLOSE + '</button></div>' +
+        '<div id="aa-ws-list"></div>' +
+        '<div id="aa-ws-foot"><button id="aa-ws-upload">上传文件</button></div>' +
+        '<div id="aa-ws-view">' +
+          '<div id="aa-ws-vhead"><button id="aa-ws-vback"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>' +
+            '<span id="aa-ws-vname"></span><button id="aa-ws-vdl">下载</button></div>' +
+          '<div id="aa-ws-vbody"></div>' +
+        '</div>' +
+      '</div>';
+    panel.appendChild(root);
+
+    var input = document.createElement('input');
+    input.type = 'file'; input.multiple = true; input.style.display = 'none';
+    panel.appendChild(input);
+
+    var list = root.querySelector('#aa-ws-list');
+    var usage = root.querySelector('#aa-ws-usage');
+    var view = root.querySelector('#aa-ws-view');
+    var vbody = root.querySelector('#aa-ws-vbody');
+    var vname = root.querySelector('#aa-ws-vname');
+    var curView = null;
+
+    function toast(t) {
+      if (W.AIAssistant && typeof W.AIAssistant.toast === 'function') W.AIAssistant.toast(t);
+      else console.log('[工作区]', t);
+    }
+    function kindIco(k) { return { text: '文', image: '图', office: '表', binary: '件' }[k] || '件'; }
+
+    function renderList() {
+      var map = loadAll();
+      usage.textContent = fmtSize(totalSize(map)) + ' / ' + fmtSize(MAX_TOTAL);
+      var names = Object.keys(map).sort(function (a, b) { return map[b].ts - map[a].ts; });
+      if (!names.length) { list.innerHTML = '<div id="aa-ws-empty">工作区还是空的<br>上传文件，或让 AI 帮你创建</div>'; return; }
+      list.innerHTML = names.map(function (n) {
+        var r = map[n];
+        return '<div class="aa-ws-row" data-fn="' + esc(n) + '">' +
+          '<span class="aa-ws-ico">' + kindIco(r.kind) + '</span>' +
+          '<span class="aa-ws-meta"><span class="aa-ws-name">' + esc(n) + '</span>' +
+          '<span class="aa-ws-sub">' + KIND_LABEL[r.kind] + ' · ' + fmtSize(r.size) + ' · ' + fmtTime(r.ts) + '</span></span>' +
+          '<span class="aa-ws-act"><button data-act="view">查看</button><button data-act="dl">下载</button><button class="del" data-act="del">删除</button></span>' +
+          '</div>';
+      }).join('');
+    }
+    function download(name) {
+      var rec = get(name);
+      if (!rec) { toast('文件不存在'); return; }
+      var a = document.createElement('a');
+      a.href = dataUri(rec); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    function openView(name) {
+      var rec = get(name);
+      if (!rec) { toast('文件不存在'); return; }
+      curView = name;
+      vname.textContent = name;
+      if (rec.kind === 'image') vbody.innerHTML = '<img src="' + rec.data + '" alt="' + esc(name) + '">';
+      else if (rec.kind === 'office') vbody.innerHTML = '<iframe id="aa-ws-frame" title="office"></iframe>';
+      else if (rec.kind === 'text') vbody.innerHTML = '<pre>' + esc(rec.data) + '</pre>';
+      else vbody.innerHTML = '<div class="aa-ws-bin">二进制文件暂不支持预览<br>可直接下载查看</div>';
+      view.classList.add('open');
+      if (rec.kind === 'office') {
+        var fr = document.getElementById('aa-ws-frame');
+        if (fr) fr.srcdoc = rec.data;
+      }
+    }
+    btn.addEventListener('click', function (e) { e.stopPropagation(); renderList(); root.classList.add('open'); view.classList.remove('open'); });
+    root.querySelector('#aa-ws-mask').addEventListener('click', function () { root.classList.remove('open'); });
+    root.querySelector('#aa-ws-x').addEventListener('click', function () { root.classList.remove('open'); });
+    root.querySelector('#aa-ws-vback').addEventListener('click', function () { view.classList.remove('open'); curView = null; });
+    root.querySelector('#aa-ws-vdl').addEventListener('click', function () { if (curView) download(curView); });
+    root.querySelector('#aa-ws-upload').addEventListener('click', function () { input.click(); });
+    list.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-act]');
+      if (!b) return;
+      var row = e.target.closest('.aa-ws-row');
+      var n = row ? row.getAttribute('data-fn') : '';
+      var act = b.getAttribute('data-act');
+      if (act === 'view') openView(n);
+      else if (act === 'dl') download(n);
+      else if (act === 'del') { var r = remove(n); toast(r.err || ('已删除 ' + n)); renderList(); }
+    });
+    input.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(this.files || []);
+      this.value = '';
+      if (!files.length) return;
+      var ok = 0, fail = [];
+      var chain = Promise.resolve();
+      files.forEach(function (f) {
+        chain = chain.then(function () {
+          return new Promise(function (resolve) {
+            if (f.size > MAX_FILE) { fail.push(f.name + '（超大小上限）'); return resolve(); }
+            var mime = f.type || mimeOf(f.name);
+            var kind = kindOf(f.name, mime);
+            var r = new FileReader();
+            r.onerror = function () { fail.push(f.name + '（读取失败）'); resolve(); };
+            r.onload = function () {
+              var data = r.result;
+              if (kind === 'image') { /* dataURL 原样 */ }
+              else if (kind === 'text') {
+                var t = String(data);
+                if (/\u0000/.test(t.slice(0, 1000))) { kind = 'binary'; }
+                else {
+                  if (t.length > MAX_TEXT) { fail.push(f.name + '（文本超上限）'); return resolve(); }
+                  data = t;
+                }
+              } else {
+                // 二进制转 dataURL 存储
+                var r2 = new FileReader();
+                r2.onerror = function () { fail.push(f.name + '（读取失败）'); resolve(); };
+                r2.onload = function () { data = r2.result; done(); };
+                r2.readAsDataURL(f);
+                function done() {
+                  var rr = put(f.name, { kind: 'binary', mime: mime, size: f.size, data: data });
+                  if (rr.err) fail.push(f.name + '（' + rr.err + '）'); else ok++;
+                  resolve();
+                }
+                return;
+              }
+              var res = put(f.name, { kind: kind, mime: mime, size: (kind === 'image' ? data.length : data.length), data: data });
+              if (res.err) fail.push(f.name + '（' + res.err + '）'); else ok++;
+              resolve();
+            };
+            if (kind === 'image' || kind === 'binary') r.readAsDataURL(f); else r.readAsText(f);
+          });
+        });
+      });
+      chain.then(function () {
+        renderList();
+        if (ok) toast('已上传 ' + ok + ' 个文件' + (fail.length ? '；' + fail.join('、') : ''));
+        else if (fail.length) toast(fail.join('、'));
+      });
+    });
+  }
+
+  /* ============ 与主脚本握手（加载顺序无关） ============ */
+  var registered = false;
+  function tryRegister() {
+    if (registered) return true;
+    var api = W.AIAssistant;
+    if (api && typeof api.registerTool === 'function') {
+      WS_TOOLS.forEach(function (t) { api.registerTool(t.def, t.exec, t.meta); });
+      registered = true;
+      try { injectUI(); } catch (e) { console.warn('[工作区] UI 注入失败', e); }
+      console.log('[AI 工作区] 已向主脚本注册 ' + WS_TOOLS.length + ' 个工具');
+      return true;
+    }
+    return false;
+  }
+  W.addEventListener('aa:ready', function () { tryRegister(); });
+  var tries = 0;
+  var iv = setInterval(function () {
+    if (tryRegister() || ++tries > 120) clearInterval(iv); // 最长等 60s（主脚本未安装则放弃）
+  }, 500);
+  tryRegister();
+})();
