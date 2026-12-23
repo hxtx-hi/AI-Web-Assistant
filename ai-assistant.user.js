@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.1
+// @version      2.6.2
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -771,6 +771,14 @@
             }
           } catch (e) {}
         }
+        // 关键：克隆渲染进 foreignObject 后，vh/vw 相对的是整个截图高度（而不是原视口），
+        // 100vh 的容器/背景层会被拉伸出成屏空白。把样式表里所有视口单位固定为像素值。
+        var innerW = W.innerWidth || 390, innerH = W.innerHeight || 844;
+        css = css
+          .replace(/(-?\d*\.?\d+)(?:svh|lvh|dvh|vh)\b/g, function (_, n) { return (parseFloat(n) * innerH / 100) + 'px'; })
+          .replace(/(-?\d*\.?\d+)(?:svw|lvw|dvw|vw)\b/g, function (_, n) { return (parseFloat(n) * innerW / 100) + 'px'; })
+          .replace(/(-?\d*\.?\d+)vmin\b/g, function (_, n) { return (parseFloat(n) * Math.min(innerW, innerH) / 100) + 'px'; })
+          .replace(/(-?\d*\.?\d+)vmax\b/g, function (_, n) { return (parseFloat(n) * Math.max(innerW, innerH) / 100) + 'px'; });
         // 收集页面图片 URL（去重、限量），并发转成内联 data URL
         var origImgs = document.querySelectorAll('img');
         var urlList = [], seen = {};
@@ -792,6 +800,24 @@
         }
         var loadPromise = tasks.length ? Promise.all(tasks) : Promise.resolve();
         var clone = document.documentElement.cloneNode(true);
+        // 同步遍历原 DOM 与克隆树：position:fixed / sticky 的元素（吸顶栏、悬浮球、全屏玻璃
+        // 背景装饰层）在长截图拼接场景下会错位、重复渲染或混入画面，一律从克隆中移除，
+        // 正文流式内容不受影响。必须在删除 script 等节点之前做（保证两棵树 children 一一对应）。
+        (function () {
+          function walk(o, c) {
+            // 注意：children 是动态 HTMLCollection，删除节点会让两侧索引错位，必须先转静态数组
+            var oc = o.children ? Array.prototype.slice.call(o.children) : [];
+            var cc = c.children ? Array.prototype.slice.call(c.children) : [];
+            if (oc.length === cc.length) {
+              for (var i = 0; i < oc.length; i++) walk(oc[i], cc[i]);
+            }
+            try {
+              var pos = W.getComputedStyle(o).position;
+              if ((pos === 'fixed' || pos === 'sticky') && c.parentNode) c.parentNode.removeChild(c);
+            } catch (e) {}
+          }
+          walk(document.documentElement, clone);
+        })();
         // 关键：必须把 AI 助手自身 UI 节点从克隆 DOM 中彻底移除，不能只靠行内 display:none。
         // 因为下方会清除所有行内 style（防外链 url 污染 canvas），会把 display:none 一并抹掉，
         // 导致移动端全屏半透明玻璃面板被重新渲染进截图，遮住网页并露出顶部 AI 对话。
@@ -1177,6 +1203,18 @@
     html = html.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+?)\*/g, '$1<em>$2</em>');
     html = html.replace(/^&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>');
     html = html.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>').replace(/^\s*\d+\.\s+(.+)$/gm, '<li>$1</li>');
+    // Markdown 表格：| 表头 | / |---|---| / | 行 | → <table>（在 li 包裹之前解析）
+    html = html.replace(/(^\|[^\n]*\n\|[ :\-|]+\n(?:\|[^\n]*\n?)+)/gm, function (_, blk) {
+      var rows = blk.replace(/\n$/, '').split('\n');
+      function cells(r) { return r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|'); }
+      var head = cells(rows[0]).map(function (c) { return '<th>' + c.trim() + '</th>'; }).join('');
+      var body = '';
+      for (var ri = 2; ri < rows.length; ri++) {
+        if (!/\S/.test(rows[ri])) continue;
+        body += '<tr>' + cells(rows[ri]).map(function (c) { return '<td>' + c.trim() + '</td>'; }).join('') + '</tr>';
+      }
+      return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
+    });
     // 连续 <li> 行合并进单个 <ul>：线性扫描，避免旧正则在长列表/长回答上 O(n²) 回溯卡死
     var _lines = html.split('\n'), _out = [], _inUl = false;
     for (var _li = 0; _li < _lines.length; _li++) {
@@ -1253,6 +1291,14 @@
     '.aa-msg.assistant .aa-bubble{background:#f7f8fa;color:#1f2937;border-bottom-left-radius:4px;width:100%;}' +
     '.aa-bubble h1,.aa-bubble h2,.aa-bubble h3{margin:8px 0 4px;font-size:15px;}.aa-bubble pre{background:rgba(15,23,42,.88);color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;font-size:12px;}' +
     '.aa-bubble code{background:rgba(241,245,249,.9);padding:1px 5px;border-radius:4px;font-size:13px;}.aa-bubble pre code{background:none;padding:0;}' +
+    '.aa-bubble table{border-collapse:collapse;margin:8px 0;font-size:12.5px;max-width:100%;display:block;overflow-x:auto;white-space:nowrap;}' +
+    '.aa-bubble th,.aa-bubble td{border:1px solid rgba(var(--aa-border-rgb),1);padding:5px 9px;text-align:left;}' +
+    '.aa-bubble th{background:rgba(var(--aa-soft-rgb),.75);font-weight:600;}' +
+    '.aa-fcard{display:flex;align-items:center;gap:11px;margin:8px 0 2px;padding:11px 13px;border-radius:12px;background:rgba(var(--aa-soft-rgb),.6);border:1px solid rgba(var(--aa-border-rgb),.8);text-decoration:none;cursor:pointer;max-width:100%;}' +
+    '.aa-fcard .aa-fc-ico{flex:none;width:40px;height:40px;border-radius:10px;background:linear-gradient(135deg,#22b8cf,#1a91a8);display:flex;align-items:center;justify-content:center;}' +
+    '.aa-fcard .aa-fc-ico svg{width:20px;height:20px;color:#fff;}' +
+    '.aa-fcard .aa-fc-name{font-size:14px;font-weight:600;color:#1f2937;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-fcard .aa-fc-sub{font-size:11.5px;color:#9ca3af;margin-top:2px;}' +
     '.aa-bubble blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid rgba(var(--aa-border-rgb),.9);color:#6b7280;}.aa-bubble ul{margin:6px 0;padding-left:20px;}.aa-bubble a{color:var(--aa-c1);}' +
     '.aa-bubble .katex-display{overflow-x:auto;}' +
     /* 思考行（对齐 DeepSeek Harness）：灰色斜体，思考中微光动画，完成显示用时 */
@@ -1781,10 +1827,22 @@
         if (parts[bi].content && parts[bi].content.trim()) { bodyText = parts[bi].content; break; }
       }
       var bodyHtml = bodyText ? renderMarkdown(bodyText) : '';
+      // 回复末尾文件大卡片：工具结果含 wsFile（工作区拓展「展示文件」）时，按聊天软件风格渲染在正文之后
+      var fcardHtml = '';
+      var seenCards = {};
+      for (var fi = 0; fi < tools.length; fi++) {
+        try {
+          var fpj = JSON.parse(tools[fi].content);
+          if (fpj && fpj.wsFile && fpj.wsFile.name && !seenCards[fpj.wsFile.name]) {
+            seenCards[fpj.wsFile.name] = 1;
+            if (W.AIWorkspace && typeof W.AIWorkspace.bigCard === 'function') fcardHtml += W.AIWorkspace.bigCard(fpj.wsFile.name);
+          }
+        } catch (e) {}
+      }
       var lastPart = parts[parts.length - 1];
       var typing = (W.AIAssistant && W.AIAssistant._typing && lastPart === conv.messages[conv.messages.length - 1])
         ? '<span class="aa-typing"><i></i><i></i><i></i></span>' : '';
-      return thinkHtml + toolHtml + bodyHtml + typing;
+      return thinkHtml + toolHtml + bodyHtml + fcardHtml + typing;
     }
     // 已定稿的历史组 HTML 缓存：上下文长时避免每次全量渲染都重复做 Markdown / JSON 解析
     function groupSig(g) {

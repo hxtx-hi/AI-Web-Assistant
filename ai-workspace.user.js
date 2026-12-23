@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.0.1
+// @version      1.1.0
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（doc/xls）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,7 +15,14 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.0.1（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
+ * 文件与工作区拓展 v1.1.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ *
+ * v1.1.0：
+ * - 真 OOXML 生成：ws_write_office 现在输出真正的 Word(.docx) / Excel(.xlsx) / PowerPoint(.pptx)
+ *   （自实现 store-only ZIP 容器 + OOXML 构建，无外部依赖），.doc/.xls/.ppt 自动升级为新格式；
+ *   读取端 ooxmlToText 支持从自产包抽取纯文本；抽屉查看对 OOXML 显示文本预览。
+ * - 回复末尾文件大卡片：AI 调「展示文件」后，聊天软件风格的文件卡片（图标+名称+类型·大小，
+ *   点击即下载）直接渲染在 AI 回复末尾，不再藏在工具详情里。
  *
  * v1.0.1 修复：
  * - 跨页不同步：主存储由 localStorage 改为 GM 存储（脚本管理器跨站共享；localStorage 按网站
@@ -128,6 +135,9 @@
       txt: 'text/plain', md: 'text/plain', json: 'application/json', csv: 'text/csv', tsv: 'text/tab-separated-values',
       log: 'text/plain', js: 'text/javascript', css: 'text/css', html: 'text/html', htm: 'text/html', xml: 'text/xml',
       doc: 'application/msword', xls: 'application/vnd.ms-excel',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
       pdf: 'application/pdf'
     };
@@ -136,7 +146,7 @@
   function kindOf(name, mime) {
     if (/^image\//.test(mime || '')) return 'image';
     var e = extOf(name);
-    if (e === 'doc' || e === 'xls') return 'office';
+    if (/^(doc|docx|xls|xlsx|ppt|pptx)$/.test(e)) return 'office';
     if ((mime && /text|json|xml|javascript/.test(mime)) || TEXT_EXT.indexOf(e) !== -1 || !e) return 'text';
     return 'binary';
   }
@@ -188,6 +198,18 @@
       .replace(/^##\s?(.+)$/gm, '<h2>$1</h2>')
       .replace(/^#\s?(.+)$/gm, '<h1>$1</h1>')
       .replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>')
+      // Markdown 表格 → <table>（Word/WPS 兼容）
+      .replace(/(^\|[^\n]*\n\|[ :\-|]+\n(?:\|[^\n]*\n?)+)/gm, function (_, blk) {
+        var rows = blk.replace(/\n$/, '').split('\n');
+        function cells(r) { return r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|'); }
+        var head = '<tr>' + cells(rows[0]).map(function (c) { return '<th style="background:#eef1f4">' + c.trim() + '</th>'; }).join('') + '</tr>';
+        var body = '';
+        for (var ri = 2; ri < rows.length; ri++) {
+          if (!/\S/.test(rows[ri])) continue;
+          body += '<tr>' + cells(rows[ri]).map(function (c) { return '<td>' + c.trim() + '</td>'; }).join('') + '</tr>';
+        }
+        return '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;font-size:13px">' + head + body + '</table>';
+      })
       .replace(/\n/g, '<br>');
   }
   function toWordHtml(content) {
@@ -209,6 +231,7 @@
   }
   function officeToText(rec) {
     try {
+      if (String(rec.data).indexOf('data:') === 0) return ooxmlToText(rec.data); // 真 OOXML（docx/xlsx/pptx）
       var doc = new DOMParser().parseFromString(rec.data, 'text/html');
       var body = doc.body || doc.documentElement;
       var blocks = body.querySelectorAll('tr,br,p,div,h1,h2,h3,li');
@@ -218,6 +241,342 @@
       }
       return (body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
     } catch (e) { return rec.data; }
+  }
+
+  /* ============ 真 OOXML 生成（docx / xlsx / pptx） ============
+     自实现 store-only ZIP 容器（无压缩，避免引入 JSZip），三个构建器把 AI 的
+     Markdown/表格文本转成真正的 Office Open XML，Word / Excel / PowerPoint / WPS 原生可开。 */
+  function mdToBlocks(content) {
+    function parseRow(r) { return r.replace(/^\||\|$/g, '').split('|').map(function (c) { return c.trim(); }); }
+    var lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
+    var blocks = [], i = 0;
+    while (i < lines.length) {
+      var tl = lines[i].trim();
+      if (/^\|.+\|/.test(tl) && i + 1 < lines.length && /^\|[\s:\-|]+\|?$/.test(lines[i + 1].trim())) {
+        var rows = [parseRow(tl)];
+        i += 2;
+        while (i < lines.length && /^\s*\|.+\|/.test(lines[i])) { rows.push(parseRow(lines[i].trim())); i++; }
+        blocks.push({ t: 'table', rows: rows });
+        continue;
+      }
+      var hm = /^(#{1,3})\s+(.*)$/.exec(tl);
+      if (hm) { blocks.push({ t: 'h', lv: hm[1].length, n: hm[2] }); }
+      else if (/^\s*[-*]\s+(.+)/.test(lines[i])) { blocks.push({ t: 'li', n: lines[i].trim().replace(/^[-*]\s+/, '') }); }
+      else if (/^\s*\d+\.\s+(.+)/.test(lines[i])) { blocks.push({ t: 'li', n: lines[i].trim().replace(/^\d+\.\s+/, '') }); }
+      else if (tl) { blocks.push({ t: 'p', n: tl }); }
+      i++;
+    }
+    return blocks;
+  }
+  function zipStore(files) {
+    var enc = new TextEncoder();
+    var crcT = zipStore._t || (zipStore._t = (function () {
+      var t = [], c, n, k;
+      for (n = 0; n < 256; n++) { c = n; for (k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; }
+      return t;
+    })());
+    function crc32(u8) {
+      var c = 0xFFFFFFFF;
+      for (var i = 0; i < u8.length; i++) c = crcT[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+    var chunks = [], central = [], offset = 0;
+    files.forEach(function (f) {
+      var nb = enc.encode(f.name), d = f.data, c = crc32(d);
+      var lb = new ArrayBuffer(30), lv = new DataView(lb);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true); lv.setUint16(10, 0, true); lv.setUint16(12, 0, true);
+      lv.setUint32(14, c, true); lv.setUint32(18, d.length, true); lv.setUint32(22, d.length, true);
+      lv.setUint16(26, nb.length, true); lv.setUint16(28, 0, true);
+      chunks.push(new Uint8Array(lb), nb, d);
+      var cb = new ArrayBuffer(46 + nb.length), cv = new DataView(cb);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true); cv.setUint16(12, 0, true); cv.setUint16(14, 0, true);
+      cv.setUint32(16, c, true); cv.setUint32(20, d.length, true); cv.setUint32(24, d.length, true);
+      cv.setUint16(28, nb.length, true);
+      cv.setUint32(42, offset, true);
+      new Uint8Array(cb).set(nb, 46);
+      central.push(cb);
+      offset += 30 + nb.length + d.length;
+    });
+    var cdSize = central.reduce(function (s, b) { return s + b.byteLength; }, 0);
+    var eb = new ArrayBuffer(22), ev = new DataView(eb);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    var out = new Uint8Array(offset + cdSize + 22), pos = 0;
+    chunks.forEach(function (part) { out.set(part, pos); pos += part.length; });
+    central.forEach(function (b) { out.set(new Uint8Array(b), pos); pos += b.byteLength; });
+    out.set(new Uint8Array(eb), pos);
+    return out;
+  }
+  function u8ToDataUrl(u8, mime) {
+    var s = '', CH = 0x8000;
+    for (var i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + CH, u8.length)));
+    return 'data:' + (mime || 'application/octet-stream') + ';base64,' + btoa(s);
+  }
+  function bytesLen(str) { return new TextEncoder().encode(str).length; }
+  function xmlP(text, style, bold) {
+    var segs = String(text).split('\n');
+    var runs = segs.map(function (seg, idx) {
+      return (idx ? '<w:r><w:br/></w:r>' : '') + '<w:r>' + (bold ? '<w:rPr><w:b/></w:rPr>' : '') +
+        '<w:t xml:space="preserve">' + esc(seg) + '</w:t></w:r>';
+    }).join('');
+    return '<w:p>' + (style ? '<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>' : '') + runs + '</w:p>';
+  }
+  function xmlTbl(rows) {
+    var bd = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(function (s) {
+      return '<w:' + s + ' w:val="single" w:sz="4" w:color="999999"/>';
+    }).join('');
+    var xml = '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' + bd + '</w:tblBorders></w:tblPr>';
+    rows.forEach(function (r, ri) {
+      xml += '<w:tr>' + r.map(function (c) {
+        return '<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>' + xmlP(c, null, ri === 0) + '</w:tc>';
+      }).join('') + '</w:tr>';
+    });
+    return xml + '</w:tbl>' + xmlP('');
+  }
+  var DOCX_STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/><w:spacing w:before="280" w:after="120"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:color w:val="1F2937"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="1"/><w:spacing w:before="240" w:after="100"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/><w:color w:val="1F2937"/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="2"/><w:spacing w:before="200" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style>' +
+    '</w:styles>';
+  function buildDocx(blocks) {
+    var body = blocks.map(function (b) {
+      if (b.t === 'h') return xmlP(b.n, 'Heading' + Math.min(b.lv, 3));
+      if (b.t === 'li') return xmlP('• ' + b.n);
+      if (b.t === 'table') return xmlTbl(b.rows);
+      return xmlP(b.n);
+    }).join('');
+    body += '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="851" w:footer="992"/></w:sectPr>';
+    var documentXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '</w:body></w:document>';
+    var enc = new TextEncoder();
+    var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+      '</Types>';
+    var rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>';
+    var drels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      '</Relationships>';
+    return zipStore([
+      { name: '[Content_Types].xml', data: enc.encode(ct) },
+      { name: '_rels/.rels', data: enc.encode(rels) },
+      { name: 'word/document.xml', data: enc.encode(documentXml) },
+      { name: 'word/_rels/document.xml.rels', data: enc.encode(drels) },
+      { name: 'word/styles.xml', data: enc.encode(DOCX_STYLES) }
+    ]);
+  }
+  function colName(idx) {
+    var s = '';
+    idx++;
+    while (idx > 0) { var m = (idx - 1) % 26; s = String.fromCharCode(65 + m) + s; idx = Math.floor((idx - 1) / 26); }
+    return s;
+  }
+  function buildXlsx(blocks) {
+    var rows = [];
+    blocks.forEach(function (b) {
+      if (b.t === 'table') rows = rows.concat(b.rows);
+      else rows.push([b.n]);
+    });
+    if (!rows.length) rows = [['（空）']];
+    var sheetData = rows.map(function (r, ri) {
+      return '<row r="' + (ri + 1) + '">' + r.map(function (c, ci) {
+        return '<c r="' + colName(ci) + (ri + 1) + '" t="inlineStr"><is><t xml:space="preserve">' + esc(c) + '</t></is></c>';
+      }).join('') + '</row>';
+    }).join('');
+    var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + sheetData + '</sheetData></worksheet>';
+    var wbXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>';
+    var enc = new TextEncoder();
+    var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '</Types>';
+    var rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>';
+    var wrels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '</Relationships>';
+    return zipStore([
+      { name: '[Content_Types].xml', data: enc.encode(ct) },
+      { name: '_rels/.rels', data: enc.encode(rels) },
+      { name: 'xl/workbook.xml', data: enc.encode(wbXml) },
+      { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(wrels) },
+      { name: 'xl/worksheets/sheet1.xml', data: enc.encode(sheetXml) }
+    ]);
+  }
+  var PPTX_NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+  var PPTX_THEME = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="默认主题"><a:themeElements>' +
+    '<a:clrScheme name="默认"><a:dk1><a:srgbClr val="1F2937"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>' +
+    '<a:dk2><a:srgbClr val="1E293B"/></a:dk2><a:lt2><a:srgbClr val="F1F5F9"/></a:lt2>' +
+    '<a:accent1><a:srgbClr val="4F7CFF"/></a:accent1><a:accent2><a:srgbClr val="22B8CF"/></a:accent2>' +
+    '<a:accent3><a:srgbClr val="10B981"/></a:accent3><a:accent4><a:srgbClr val="F59E0B"/></a:accent4>' +
+    '<a:accent5><a:srgbClr val="8B5CF6"/></a:accent5><a:accent6><a:srgbClr val="EF4444"/></a:accent6>' +
+    '<a:hlink><a:srgbClr val="4F7CFF"/></a:hlink><a:folHlink><a:srgbClr val="8B5CF6"/></a:folHlink></a:clrScheme>' +
+    '<a:fontScheme name="默认"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface="Microsoft YaHei"/><a:cs typeface=""/></a:majorFont>' +
+    '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="Microsoft YaHei"/><a:cs typeface=""/></a:minorFont></a:fontScheme>' +
+    '<a:fmtScheme name="默认">' +
+    '<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>' +
+    '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>' +
+    '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>' +
+    '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>' +
+    '</a:fmtScheme></a:themeElements></a:theme>';
+  function buildPptx(blocks, docTitle) {
+    // 分页：h1/h2 开新页做标题，其余内容进当前页 bullet；表格行转文字
+    var pages = [], cur = null;
+    blocks.forEach(function (b) {
+      if (b.t === 'h' && b.lv <= 2) { cur = { title: b.n, items: [] }; pages.push(cur); }
+      else {
+        if (!cur) { cur = { title: '', items: [] }; pages.push(cur); }
+        if (b.t === 'table') b.rows.forEach(function (r) { cur.items.push(r.join('  |  ')); });
+        else cur.items.push(b.n);
+      }
+    });
+    if (!pages.length) pages = [{ title: String(docTitle || '演示'), items: [] }];
+    var enc = new TextEncoder();
+    var GRP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>';
+    function sp(id, name, off, ext, txBody) {
+      return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + name + '"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+        '<p:spPr><a:xfrm><a:off ' + off + '/><a:ext ' + ext + '/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
+        '<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>' + txBody + '</p:txBody></p:sp>';
+    }
+    var ctSlides = '', presSldIds = '', presRels = '', slideFiles = [];
+    pages.forEach(function (pg, pi) {
+      var n = pi + 1;
+      var titleTx = '<a:p><a:r><a:rPr lang="zh-CN" sz="3200" b="1"><a:solidFill><a:srgbClr val="1F2937"/></a:solidFill></a:rPr><a:t xml:space="preserve">' + esc(pg.title || (pi === 0 ? String(docTitle || '') : '')) + '</a:t></a:r></a:p>';
+      var itemsTx = pg.items.length ? pg.items.map(function (t) {
+        return '<a:p><a:pPr marL="228600" indent="-228600"><a:buChar char="•"/></a:pPr><a:r><a:rPr lang="zh-CN" sz="1600"><a:solidFill><a:srgbClr val="374151"/></a:solidFill></a:rPr><a:t xml:space="preserve">' + esc(t) + '</a:t></a:r></a:p>';
+      }).join('') : '<a:p><a:endParaRPr lang="zh-CN"/></a:p>';
+      var sld = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<p:sld ' + PPTX_NS + '><p:cSld><p:spTree>' + GRP +
+        sp(2, '标题', 'x="838200" y="450000"', 'cx="10515600" cy="1100000"', titleTx) +
+        sp(3, '内容', 'x="838200" y="1750000"', 'cx="10515600" cy="4500000"', itemsTx) +
+        '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
+      var srels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+        '</Relationships>';
+      ctSlides += '<Override PartName="/ppt/slides/slide' + n + '.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>';
+      presSldIds += '<p:sldId id="' + (256 + pi) + '" r:id="rId' + (pi + 2) + '"/>';
+      presRels += '<Relationship Id="rId' + (pi + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide' + n + '.xml"/>';
+      slideFiles.push({ name: 'ppt/slides/slide' + n + '.xml', data: enc.encode(sld) });
+      slideFiles.push({ name: 'ppt/slides/_rels/slide' + n + '.xml.rels', data: enc.encode(srels) });
+    });
+    var presXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:presentation ' + PPTX_NS + '><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>' +
+      '<p:sldIdLst>' + presSldIds + '</p:sldIdLst>' +
+      '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>';
+    var presRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>' +
+      presRels + '</Relationships>';
+    var masterXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sldMaster ' + PPTX_NS + '><p:cSld><p:spTree>' + GRP + '</p:spTree></p:cSld>' +
+      '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+      '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>';
+    var mrels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>' +
+      '</Relationships>';
+    var layoutXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sldLayout ' + PPTX_NS + ' type="blank"><p:cSld name="空白"><p:spTree>' + GRP + '</p:spTree></p:cSld>' +
+      '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+    var lrels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>' +
+      '</Relationships>';
+    var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+      '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
+      '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
+      '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+      ctSlides + '</Types>';
+    var rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+      '</Relationships>';
+    return zipStore([
+      { name: '[Content_Types].xml', data: enc.encode(ct) },
+      { name: '_rels/.rels', data: enc.encode(rootRels) },
+      { name: 'ppt/presentation.xml', data: enc.encode(presXml) },
+      { name: 'ppt/_rels/presentation.xml.rels', data: enc.encode(presRelsXml) },
+      { name: 'ppt/slideMasters/slideMaster1.xml', data: enc.encode(masterXml) },
+      { name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', data: enc.encode(mrels) },
+      { name: 'ppt/slideLayouts/slideLayout1.xml', data: enc.encode(layoutXml) },
+      { name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', data: enc.encode(lrels) },
+      { name: 'ppt/theme/theme1.xml', data: enc.encode(PPTX_THEME) }
+    ].concat(slideFiles));
+  }
+  function ooxmlToText(dataUrl) {
+    function unesc(s) {
+      var t = document.createElement('textarea'); t.innerHTML = s; return t.value;
+    }
+    function extract(xml, paraTag, textRe) {
+      return xml.split(new RegExp('</' + paraTag + '>')).map(function (seg) {
+        var ms = seg.match(textRe) || [];
+        return ms.map(function (t) { return unesc(t.replace(/<[^>]*>/g, '')); }).join('');
+      }).filter(function (s2) { return s2; }).join('\n');
+    }
+    try {
+      var b64 = String(dataUrl).split(',')[1] || '';
+      var bin = atob(b64), u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      var dv = new DataView(u8.buffer), pos = 0, parts = [];
+      var td = new TextDecoder();
+      while (pos + 30 < u8.length) {
+        if (dv.getUint32(pos, true) !== 0x04034b50) break;
+        var method = dv.getUint16(pos + 8, true);
+        var csize = dv.getUint32(pos + 22, true);
+        var nlen = dv.getUint16(pos + 26, true), elen = dv.getUint16(pos + 28, true);
+        var name = td.decode(u8.subarray(pos + 30, pos + 30 + nlen));
+        var dstart = pos + 30 + nlen + elen;
+        if (method === 0) {
+          var xml = td.decode(u8.subarray(dstart, dstart + csize));
+          if (/word\/document\.xml$/.test(name)) parts.push(extract(xml, 'w:p', /<w:t[^>]*>[^<]*<\/w:t>/g));
+          else if (/ppt\/slides\/slide\d+\.xml$/.test(name)) parts.push(extract(xml, 'a:p', /<a:t[^>]*>[^<]*<\/a:t>/g));
+          else if (/xl\/worksheets\/sheet\d+\.xml$/.test(name)) parts.push(extract(xml, 'row', /<t[^>]*>[^<]*<\/t>/g));
+        }
+        pos = dstart + csize;
+      }
+      return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+    } catch (e) { return '（OOXML 文本抽取失败，请下载后用 Office 打开）'; }
+  }
+
+  /* 回复末尾大卡片（仿聊天软件文件卡片：图标 + 名称 + 类型·大小，点击即下载） */
+  function bigCard(name) {
+    var rec = get(name);
+    if (!rec) return '';
+    var e = extOf(name);
+    var kindLabel = { docx: 'Word 文档', doc: 'Word 文档', xlsx: 'Excel 表格', xls: 'Excel 表格', pptx: 'PPT 演示', ppt: 'PPT 演示', text: '文本文件', image: '图片' }[e] || '文件';
+    var FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+    return '<a class="aa-fcard" data-ws-dl="' + esc(name) + '" title="点击下载">' +
+      '<span class="aa-fc-ico">' + FILE_ICON + '</span>' +
+      '<span style="flex:1;min-width:0"><div class="aa-fc-name">' + esc(name) + '</div>' +
+      '<div class="aa-fc-sub">' + esc(kindLabel) + ' · ' + fmtSize(rec.size) + '</div></span></a>';
   }
 
   /* ============ 对话内文件卡片（主脚本 renderToolRows 回调） ============ */
@@ -279,13 +638,37 @@
     return { success: true, count: files.length, usage: fmtSize(totalSize(map)) + ' / ' + fmtSize(MAX_TOTAL), files: files };
   }
   function execWsWriteOffice(a) {
-    var kind = String(a.kind || '').toLowerCase() === 'xls' ? 'xls' : 'doc';
-    var name = String(a.name || '');
+    var name = String(a.name || '').trim();
     if (!name) return { success: false, error: '文件名不能为空' };
-    if (extOf(name) !== kind) name += '.' + kind;
-    var html = kind === 'xls' ? toExcelHtml(a.content) : toWordHtml(a.content);
-    var r = put(name, { kind: 'office', mime: mimeOf(name), size: html.length, data: html, officeKind: kind });
-    return r.err ? { success: false, error: r.err } : { success: true, file: r.name, size: r.size, op: '已生成 ' + (kind === 'xls' ? 'Excel(.xls)' : 'Word(.doc)') + ' 文档，用户可在工作区下载打开' };
+    var e = extOf(name);
+    // 统一为真 OOXML 格式：doc→docx、xls→xlsx、ppt→pptx（Word/Excel/PowerPoint/WPS 原生打开）
+    if (e === 'doc') { name = name.replace(/\.doc$/i, '.docx'); e = 'docx'; }
+    if (e === 'xls') { name = name.replace(/\.xls$/i, '.xlsx'); e = 'xlsx'; }
+    if (e === 'ppt') { name = name.replace(/\.ppt$/i, '.pptx'); e = 'pptx'; }
+    if (!/^(docx|xlsx|pptx)$/.test(e)) { name += '.docx'; e = 'docx'; }
+    var blocks = mdToBlocks(a.content);
+    var bytes, kindLabel;
+    if (e === 'docx') {
+      bytes = buildDocx(blocks);
+      kindLabel = 'Word(.docx)';
+    } else if (e === 'xlsx') {
+      bytes = buildXlsx(blocks);
+      kindLabel = 'Excel(.xlsx)';
+    } else {
+      bytes = buildPptx(blocks, name.replace(/\.\w+$/, ''));
+      kindLabel = 'PowerPoint(.pptx)';
+    }
+    var mime = mimeOf(name);
+    var dataUrl = u8ToDataUrl(bytes, mime);
+    var r = put(name, { kind: 'office', mime: mime, size: dataUrl.length, data: dataUrl, officeKind: e });
+    if (r.err) return { success: false, error: r.err };
+    return { success: true, file: r.name, size: bytes.length, op: '已生成 ' + kindLabel + ' 文档（' + pagesInfo(blocks, e) + '），可在工作区下载，也可在对话中展示给用户', workspace: fmtSize(r.total) + ' / ' + fmtSize(MAX_TOTAL) };
+  }
+  function pagesInfo(blocks, e) {
+    if (e === 'pptx') { var n = 1; blocks.forEach(function (b) { if (b.t === 'h' && b.lv <= 2) n++; }); return '共 ' + n + ' 页'; }
+    if (e === 'xlsx') { var r2 = 0; blocks.forEach(function (b) { r2 += (b.t === 'table' ? b.rows.length : 1); }); return '共 ' + r2 + ' 行'; }
+    var ps = 0; blocks.forEach(function (b) { ps += (b.t === 'table' ? 1 : 1); });
+    return '共 ' + ps + ' 段';
   }
   function execWsReadOffice(a) {
     var rec = get(a.name);
@@ -328,12 +711,12 @@
     { def: def('ws_list_files', '列出工作区中的全部文件（名称 / 类型 / 大小 / 时间）。',
       {}),
       exec: execWsList, meta: { label: '列文件', desc: '列出工作区全部文件' } },
-    { def: def('ws_write_office', '在工作区创建 Word(.doc) 或 Excel(.xls) 文档（Office 兼容格式，用户可直接下载用 Office/WPS 打开）。doc 传 Markdown 或纯文本；xls 传表格文本，每行一条记录，单元格用 Tab 或 | 分隔。',
-      { name: { type: 'string', description: '文件名（自动补 .doc/.xls 后缀）' }, kind: { type: 'string', description: 'doc 或 xls', enum: ['doc', 'xls'] }, content: { type: 'string', description: '文档内容' } }, ['name', 'kind', 'content']),
-      exec: execWsWriteOffice, meta: { label: '写 Office', desc: '创建 Word(.doc) / Excel(.xls) 文档' } },
-    { def: def('ws_read_office', '读取工作区 Office 文档的纯文本内容。',
+    { def: def('ws_write_office', '在工作区创建真正的 Office 文档：Word(.docx)、Excel(.xlsx)、PowerPoint(.pptx)，原生 OOXML 格式，用户可直接下载用 Office/WPS 打开。docx 传 Markdown 或纯文本（支持 # 标题、- 列表、| 表格 |，会转成真正的标题样式与表格）；xlsx 传表格文本，每行一条记录，单元格用 Tab 或 | 分隔；pptx 传 Markdown，每个 ## 标题自动成为一页幻灯片（页内列表成为要点）。',
+      { name: { type: 'string', description: '文件名（支持 .docx/.xlsx/.pptx，自动补后缀）' }, content: { type: 'string', description: '文档内容（Markdown 或表格文本）' } }, ['name', 'content']),
+      exec: execWsWriteOffice, meta: { label: '写 Office', desc: '创建 Word(.docx) / Excel(.xlsx) / PPT(.pptx) 文档' } },
+    { def: def('ws_read_office', '读取工作区 Office 文档（docx/xlsx/pptx/doc/xls）的纯文本内容。',
       { name: { type: 'string', description: '文件名' } }, ['name']),
-      exec: execWsReadOffice, meta: { label: '读 Office', desc: '读取 doc / xls 文档文本内容' } },
+      exec: execWsReadOffice, meta: { label: '读 Office', desc: '读取 docx / xlsx / pptx 文档文本内容' } },
     { def: def('ws_save_image', '把当前网页的长截图保存到工作区（图片文件），供后续读取、展示或下载。',
       {}),
       exec: execWsSaveImage, meta: { label: '存截图', desc: '长截图保存为工作区图片' } },
@@ -351,7 +734,8 @@
     get: get,
     save: put,
     remove: remove,
-    fileCard: fileCard
+    fileCard: fileCard,
+    bigCard: bigCard
   };
 
   /* ============ 用户 UI：面板头部「工作区」按钮 + 文件管理抽屉 ============ */
@@ -462,11 +846,12 @@
       curView = name;
       vname.textContent = name;
       if (rec.kind === 'image') vbody.innerHTML = '<img src="' + rec.data + '" alt="' + esc(name) + '">';
-      else if (rec.kind === 'office') vbody.innerHTML = '<iframe id="aa-ws-frame" title="office"></iframe>';
+      else if (rec.kind === 'office' && String(rec.data).indexOf('data:') !== 0) vbody.innerHTML = '<iframe id="aa-ws-frame" title="office"></iframe>';
+      else if (rec.kind === 'office') vbody.innerHTML = '<pre style="font-size:12px;line-height:1.7;white-space:pre-wrap">' + esc(ooxmlToText(rec.data) || '（空文档）') + '</pre><div class="aa-ws-bin">真 Office 格式（docx/xlsx/pptx），点击右上「下载」用 Office / WPS 打开</div>';
       else if (rec.kind === 'text') vbody.innerHTML = '<pre>' + esc(rec.data) + '</pre>';
       else vbody.innerHTML = '<div class="aa-ws-bin">二进制文件暂不支持预览<br>可直接下载查看</div>';
       view.classList.add('open');
-      if (rec.kind === 'office') {
+      if (rec.kind === 'office' && String(rec.data).indexOf('data:') !== 0) {
         var fr = document.getElementById('aa-ws-frame');
         if (fr) fr.srcdoc = rec.data;
       }
