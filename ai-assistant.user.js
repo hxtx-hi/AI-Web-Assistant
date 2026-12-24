@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.6
+// @version      2.6.7
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -1150,6 +1150,7 @@
     var box = document.createElement('span');
     box.className = 'aa-dd' + (opts.up ? ' up' : '');
     box.innerHTML = '<button type="button" class="aa-ddbtn' + (opts.small ? ' aa-ddbtn-sm' : '') + '">' +
+      (opts.icon ? '<span class="aa-ddico">' + opts.icon + '</span>' : '') +
       '<span class="aa-ddlabel"></span><span class="aa-ddcaret">▾</span></button>' +
       '<div class="aa-ddmenu"></div>';
     host.appendChild(box);
@@ -1333,12 +1334,20 @@
     '.aa-composer{border:1px solid rgba(0,0,0,.1);border-radius:20px;background:#fff;padding:10px 10px 8px;display:flex;flex-direction:column;gap:6px;box-shadow:0 2px 10px rgba(15,23,42,.04);}' +
     '#aa-input{width:100%;resize:none;border:0;outline:none;background:transparent;padding:4px 6px;font-size:15px;line-height:1.5;max-height:110px;min-height:38px;font-family:inherit;color:#0f1115;}' +
     '#aa-input::placeholder{color:#9ca3af;}' +
-    '.aa-combar{display:flex;align-items:flex-end;justify-content:space-between;gap:6px;}' +
-    '.aa-comleft{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1;min-width:0;}' +
+    '.aa-combar{display:flex;align-items:center;justify-content:space-between;gap:6px;}' +
+    '.aa-comleft{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;flex:1;min-width:0;}' +
     '.aa-comright{display:flex;align-items:center;gap:6px;flex:none;}' +
     '.aa-pill,.aa-toggle{height:30px;border:1px solid rgba(0,0,0,.1);border-radius:999px;background:#fff;color:#61666b;display:inline-flex;align-items:center;gap:5px;padding:0 10px;font-size:12px;cursor:pointer;flex:none;font-family:inherit;white-space:nowrap;}' +
     '.aa-pill svg,.aa-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
     '.aa-toggle.on{color:var(--aa-c1);border-color:rgba(var(--aa-c1-rgb),.4);background:rgba(var(--aa-c1-rgb),.08);}' +
+    /* 窄屏自适应：放不下时除模型选择外的按钮收成仅图标圆形，始终一排 */
+    '#aa-inputbar.measure .aa-comleft{flex:none;}' +
+    '#aa-inputbar.compact .aa-toggle{width:30px;height:30px;padding:0;justify-content:center;border-radius:50%;}' +
+    '#aa-inputbar.compact .aa-toggle .aa-tlabel{display:none;}' +
+    '#aa-inputbar.compact #aa-depthbox .aa-ddbtn-sm{width:30px;height:30px;padding:0;justify-content:center;border-radius:50%;}' +
+    '#aa-inputbar.compact #aa-depthbox .aa-ddcaret,#aa-inputbar.compact #aa-depthbox .aa-ddlabel{display:none;}' +
+    '#aa-inputbar.compact .aa-ddico{display:flex;}' +
+    '#aa-inputbar.compact .aa-modelbtn{max-width:148px;}' +
     '.aa-sel{border:0;border-radius:8px;padding:5px 8px;font-size:12px;background:#f1f3f5;color:#374151;max-width:46%;font-family:inherit;}' +
     '#aa-send{width:32px;height:32px;flex:none;border:0;border-radius:50%;background:rgba(var(--aa-c1-rgb),.18);color:var(--aa-c1);display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
     '#aa-send:disabled{opacity:.45;}#aa-send svg{width:17px;height:17px;fill:currentColor;}' +
@@ -1404,6 +1413,7 @@
     '.aa-ddbtn .aa-ddcaret{font-size:10px;color:#9ca3af;transition:transform .2s;flex:none;}' +
     '.aa-dd.open .aa-ddcaret{transform:rotate(180deg);}' +
     '.aa-ddbtn-sm{height:30px;border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:999px;padding:0 10px;font-size:12px;color:#61666b;min-width:0;gap:5px;}' +
+    '.aa-ddico{display:none;width:14px;height:14px;flex:none;}.aa-ddico svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
     '.aa-field .aa-dd{width:100%;display:flex;}.aa-field .aa-ddbtn{flex:1;width:100%;}' +
     '.aa-ddmenu{position:absolute;left:0;top:calc(100% + 6px);min-width:100%;max-height:240px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(-6px);transform-origin:top left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
     '.aa-dd.open .aa-ddmenu{opacity:1;visibility:visible;transform:none;}' +
@@ -1457,6 +1467,7 @@
   var ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
   var ICON_THINK = '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>';
   var ICON_WEB = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>';
+  var ICON_DEPTH = '<svg viewBox="0 0 24 24"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="17" cy="7" r="2"/><circle cx="14" cy="17" r="2"/></svg>';
 
   /* ============ 构建 UI ============ */
   function buildUI() {
@@ -1564,7 +1575,7 @@
     var plusBox = $('#aa-plusbox'), plusBtn = $('#aa-plus'), plusMenu = $('#aa-plusmenu'), attachHost = $('#aa-attach');
     /* 思考深度自写下拉（替代原生 select） */
     var depthDD = buildDropdown($('#aa-depthbox'), {
-      small: true, up: true,
+      small: true, up: true, icon: ICON_DEPTH,
       items: [{ v: 'low', label: '低' }, { v: 'medium', label: '中' }, { v: 'high', label: '高' }],
       get: function () { return getConfig().thinkDepth || 'medium'; },
       set: function (v) { var cfg = getConfig(); cfg.thinkDepth = v; saveConfig(cfg); }
@@ -1667,10 +1678,26 @@
     guardScroll(modelMenu);
 
     /* ============ 面板控制 ============ */
+    // 底部工具行强制一排：先按药丸(图标+文本)测宽，放不下则把除模型选择外的按钮收成圆形仅图标
+    function fitCombar() {
+      var bar = $('#aa-inputbar');
+      if (!bar) return;
+      bar.classList.remove('compact');
+      bar.classList.add('measure');
+      var row = bar.querySelector('.aa-combar');
+      var left = bar.querySelector('.aa-comleft');
+      var right = bar.querySelector('.aa-comright');
+      var need = (left ? left.offsetWidth : 0) + (right ? right.offsetWidth : 0) + 12;
+      var avail = row ? row.clientWidth : bar.clientWidth;
+      bar.classList.remove('measure');
+      if (need > avail) bar.classList.add('compact');
+    }
+    window.addEventListener('resize', fitCombar);
+
     function openPanel() {
       panel.classList.remove('hidden'); fab.classList.add('hidden');
       document.documentElement.classList.add('aa-lock'); document.body.classList.add('aa-lock');
-      renderMessages(); renderConvList(); refreshControls(); applyTheme();
+      renderMessages(); renderConvList(); refreshControls(); applyTheme(); fitCombar();
     }
     function closePanel() {
       panel.classList.add('hidden'); fab.classList.remove('hidden');
@@ -1685,16 +1712,24 @@
       openPanel();
     });
 
+    // 仅用于显示：把 "deepseek-ai/DeepSeek-V4-Flash-0731" 规范为 "DeepSeek V4 Flash 0731"
+    function prettyModelName(id) {
+      var s = String(id || '').trim();
+      var slash = s.lastIndexOf('/');
+      if (slash >= 0) s = s.slice(slash + 1);
+      s = s.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return s || String(id || '');
+    }
     function renderModelOptions(current, models) {
       var list = models.slice();
       if (list.indexOf(current) === -1) list.unshift(current);
-      modelName.textContent = current;
-      if (input) input.placeholder = '给 ' + current + ' 发送消息';
+      modelName.textContent = prettyModelName(current);
+      if (input) input.placeholder = '给 ' + prettyModelName(current) + ' 发送消息';
       modelMenu.innerHTML = list.map(function (m) {
         var active = m === current;
         return '<div class="aa-mopt' + (active ? ' active' : '') + '" data-model="' + esc(m) + '">' +
           '<span class="aa-mo-ico">' + ICON_BOT + '</span>' +
-          '<span class="aa-mo-name">' + esc(m) + '</span>' +
+          '<span class="aa-mo-name">' + esc(prettyModelName(m)) + '</span>' +
           (active ? '<span class="aa-mo-check">' + ICON_CHECK + '</span>' : '') +
           '</div>';
       }).join('');
@@ -1712,6 +1747,7 @@
       $('#aa-autoread').className = 'aa-toggle' + (cfg.injectPage ? ' on' : '');
       depthDD.refresh();
       $('#aa-depthbox').style.display = cfg.thinking ? '' : 'none';
+      fitCombar();
     }
 
     // 分组渲染：同一 turnId 的多条 assistant（中间工具轮 + 最终回答）合并为一个回答框
@@ -2817,7 +2853,7 @@
       saveConfig(cfg);
       closeModelMenu();
       refreshControls();
-      toastMsg('已切换模型：' + cfg.model);
+      toastMsg('已切换模型：' + prettyModelName(cfg.model));
     });
     document.addEventListener('click', function (e) {
       if (!modelBox.contains(e.target)) closeModelMenu();

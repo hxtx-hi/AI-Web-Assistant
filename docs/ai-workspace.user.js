@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.3
+// @version      1.1.4
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,8 +15,9 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.3（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.4（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
  *
+ * v1.1.4：DOCX 支持富文本（颜色/字号/加粗/下划线/斜体/字体/高亮）与按内容分配表格列宽；去掉 Office 预览废话。
  * v1.1.3：文件弹窗固定尺寸对齐设置页，文件行名称/详情分行避免挤压。
  * v1.1.2：界面统一 aichat 风格（白底细线、精简文案），保留原有图标与主题色。
  *
@@ -335,23 +336,159 @@
     return 'data:' + (mime || 'application/octet-stream') + ';base64,' + btoa(s);
   }
   function bytesLen(str) { return new TextEncoder().encode(str).length; }
+  /* ---- 内联富文本解析：Markdown / 简单 HTML → OOXML run 属性（加粗/斜体/下划线/删除线/颜色/字号/字体/高亮） ---- */
+  var CSS_COLORS = { red:'FF0000', blue:'0000FF', green:'008000', orange:'FFA500', purple:'800080',
+    yellow:'FFFF00', gray:'808080', grey:'808080', black:'000000', white:'FFFFFF', pink:'FFC0CB',
+    cyan:'00FFFF', teal:'008080', navy:'000080', gold:'D4AF37' };
+  function normColor(c) {
+    c = String(c || '').trim();
+    if (/^#[0-9a-f]{6}$/i.test(c)) return c.slice(1).toUpperCase();
+    if (/^#[0-9a-f]{3}$/i.test(c)) return c[1]+c[1]+c[2]+c[2]+c[3]+c[3];
+    var m = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(c);
+    if (m) return [+m[1],+m[2],+m[3]].map(function (x) { return ('0' + Math.min(255,x).toString(16)).slice(-2); }).join('').toUpperCase();
+    return CSS_COLORS[c.toLowerCase()] || '';
+  }
+  function normSz(s) {
+    s = String(s || '').trim().toLowerCase();
+    var m = /^([\d.]+)\s*(pt|px|em)?$/.exec(s);
+    if (!m) return 0;
+    var n = parseFloat(m[1]), u = m[2] || 'pt';
+    var pt = u === 'px' ? n * 0.75 : (u === 'em' ? n * 16 : n);
+    return Math.max(12, Math.min(96, Math.round(pt * 2))); // w:sz 以半磅为单位
+  }
+  function styleAttrToFmt(tag, attr) {
+    var f = {}, tl = (tag || '').toLowerCase();
+    if (tl === 'b' || tl === 'strong') { f.b = 1; return f; }
+    if (tl === 'i' || tl === 'em') { f.i = 1; return f; }
+    if (tl === 'u') { f.u = 1; return f; }
+    if (tl === 's' || tl === 'del' || tl === 'strike') { f.strike = 1; return f; }
+    var st = (/style\s*=\s*["']([^"']*)["']/i.exec(attr) || [,''])[1];
+    function prop(k) { var r = new RegExp('(?:^|;)\\s*' + k + '\\s*:\\s*([^;]+)', 'i').exec(st); return r ? r[1].trim() : ''; }
+    var col = prop('color') || (/color\s*=\s*["']?([^"'\s>]+)/i.exec(attr) || [,''])[1];
+    var sz = prop('font-size') || (/size\s*=\s*["']?(\d+(?:\.\d+)?)/i.exec(attr) || [,''])[1];
+    var font = prop('font-family') || (/face\s*=\s*["']([^"']+)["']/i.exec(attr) || [,''])[1];
+    var hl = prop('background-color') || prop('background');
+    if (col) { var cv = normColor(col); if (cv) f.color = cv; }
+    if (sz) { var sv = normSz(sz); if (sv) f.sz = sv; }
+    if (/bold|bolder|700|800|900/i.test(prop('font-weight'))) f.b = 1;
+    if (/italic|oblique/i.test(prop('font-style'))) f.i = 1;
+    if (/underline/i.test(prop('text-decoration'))) f.u = 1;
+    if (/line-through/i.test(prop('text-decoration'))) f.strike = 1;
+    if (font) f.font = String(font).split(',')[0].replace(/["']/g, '').trim();
+    if (hl) { var hv = normColor(hl); if (hv) f.hl = hv; }
+    return f;
+  }
+  function findCloseTag(s, tag) {
+    var depth = 0, re = /<\/?([a-z]+)\b[^>]*>/gi, m;
+    while ((m = re.exec(s))) {
+      if (m[1].toLowerCase() !== tag) continue;
+      if (m[0].charAt(1) === '/') { if (depth === 0) return m.index; depth--; }
+      else depth++;
+    }
+    return -1;
+  }
+  function inlineRuns(text, base) {
+    base = base || {};
+    var out = [], buf = '', i = 0, s = String(text);
+    function flush() { if (buf) { out.push({ t: buf, f: base }); buf = ''; } }
+    function merged(extra) { var o = {}; for (var k in base) o[k] = base[k]; for (var k2 in extra) o[k2] = extra[k2]; return o; }
+    while (i < s.length) {
+      var rest = s.slice(i);
+      var ht = /^<(span|font|b|strong|i|em|u|s|del|strike)\b([^>]*)>/i.exec(rest);
+      if (ht) {
+        var tag = ht[1].toLowerCase(), ci = findCloseTag(rest.slice(ht[0].length), tag);
+        if (ci >= 0) {
+          flush();
+          var inner = rest.slice(ht[0].length, ht[0].length + ci);
+          out = out.concat(inlineRuns(inner, merged(styleAttrToFmt(tag, ht[2]))));
+          i += ht[0].length + ci + (tag.length + 3);
+          continue;
+        }
+      }
+      var md = /^(\*\*|__|\*|_|~~|==|\+\+|`)/.exec(rest);
+      if (md) {
+        var mk = md[1], end = rest.indexOf(mk, mk.length);
+        if (end > mk.length) {
+          flush();
+          var mf = {};
+          if (mk === '**' || mk === '__') mf.b = 1;
+          else if (mk === '*' || mk === '_') mf.i = 1;
+          else if (mk === '~~') mf.strike = 1;
+          else if (mk === '++') mf.u = 1;
+          else if (mk === '==') mf.hl = 'FFF2A8';
+          else if (mk === '`') mf.font = 'Consolas';
+          out = out.concat(inlineRuns(rest.slice(mk.length, end), merged(mf)));
+          i += end + mk.length;
+          continue;
+        }
+      }
+      buf += s[i++];
+    }
+    flush();
+    return out;
+  }
+  function stripInline(s) {
+    return String(s || '').replace(/<\/?[a-z]+[^>]*>/gi, '').replace(/(\*\*|__|\*|_|~~|==|\+\+|`)/g, '');
+  }
   function xmlP(text, style, bold) {
-    var segs = String(text).split('\n');
-    var runs = segs.map(function (seg, idx) {
-      return (idx ? '<w:r><w:br/></w:r>' : '') + '<w:r>' + (bold ? '<w:rPr><w:b/></w:rPr>' : '') +
-        '<w:t xml:space="preserve">' + esc(seg) + '</w:t></w:r>';
+    var runs = inlineRuns(text, bold ? { b: 1 } : {});
+    var body = runs.map(function (r) {
+      var pr = [], f = r.f || {};
+      if (f.b) pr.push('<w:b/>');
+      if (f.i) pr.push('<w:i/>');
+      if (f.u) pr.push('<w:u w:val="single"/>');
+      if (f.strike) pr.push('<w:strike/>');
+      if (f.color) pr.push('<w:color w:val="' + f.color + '"/>');
+      if (f.sz) pr.push('<w:sz w:val="' + f.sz + '"/><w:szCs w:val="' + f.sz + '"/>');
+      if (f.font) pr.push('<w:rFonts w:ascii="' + esc(f.font) + '" w:hAnsi="' + esc(f.font) + '" w:eastAsia="' + esc(f.font) + '"/>');
+      if (f.hl) pr.push('<w:shd w:val="clear" w:color="auto" w:fill="' + f.hl + '"/>');
+      var rpr = pr.length ? '<w:rPr>' + pr.join('') + '</w:rPr>' : '';
+      return String(r.t).split('\n').map(function (seg, idx) {
+        return (idx ? '<w:r><w:br/></w:r>' : '') + (seg ? '<w:r>' + rpr + '<w:t xml:space="preserve">' + esc(seg) + '</w:t></w:r>' : '');
+      }).join('');
     }).join('');
-    return '<w:p>' + (style ? '<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>' : '') + runs + '</w:p>';
+    return '<w:p>' + (style ? '<w:pPr><w:pStyle w:val="' + style + '"/></w:pPr>' : '') + body + '</w:p>';
   }
   function xmlTbl(rows) {
+    var ncol = 0;
+    rows.forEach(function (r) { if (r.length > ncol) ncol = r.length; });
+    if (!ncol) return '';
+    var avail = 8306; // A4 11906 - 左右页边距 1800*2
+    var weights = [];
+    for (var c = 0; c < ncol; c++) {
+      var w = 10;
+      rows.forEach(function (r) {
+        var cell = stripInline(r[c] || ''), lw = 0, best = 0;
+        for (var j = 0; j < cell.length; j++) {
+          if (cell[j] === '\n') { best = Math.max(best, lw); lw = 0; }
+          else lw += cell.charCodeAt(j) > 255 ? 2 : 1;
+        }
+        w = Math.max(w, Math.max(best, lw));
+      });
+      weights.push(Math.min(w, 60));
+    }
+    var sum = weights.reduce(function (a, b) { return a + b; }, 0);
+    var widths = weights.map(function (w) { return Math.max(900, Math.round(avail * w / sum)); });
+    var tot = widths.reduce(function (a, b) { return a + b; }, 0);
+    widths[0] += avail - tot;
+    var grid = '<w:tblGrid>' + widths.map(function (w) { return '<w:gridCol w:w="' + w + '"/>'; }).join('') + '</w:tblGrid>';
     var bd = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(function (s) {
       return '<w:' + s + ' w:val="single" w:sz="4" w:color="999999"/>';
     }).join('');
-    var xml = '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' + bd + '</w:tblBorders></w:tblPr>';
+    var tblPr = '<w:tblW w:w="' + avail + '" w:type="dxa"/>' +
+      '<w:tblBorders>' + bd + '</w:tblBorders>' +
+      '<w:tblLayout w:type="fixed"/>' +
+      '<w:tblCellMar><w:top w:w="80" w:type="dxa"/><w:left w:w="110" w:type="dxa"/>' +
+      '<w:bottom w:w="80" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tblCellMar>';
+    var xml = '<w:tbl><w:tblPr>' + tblPr + '</w:tblPr>' + grid;
     rows.forEach(function (r, ri) {
-      xml += '<w:tr>' + r.map(function (c) {
-        return '<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>' + xmlP(c, null, ri === 0) + '</w:tc>';
-      }).join('') + '</w:tr>';
+      xml += '<w:tr>' + (ri === 0 ? '<w:trPr><w:tblHeader/></w:trPr>' : '');
+      for (var c = 0; c < ncol; c++) {
+        xml += '<w:tc><w:tcPr><w:tcW w:w="' + widths[c] + '" w:type="dxa"/><w:vAlign w:val="center"/>' +
+          (ri === 0 ? '<w:shd w:val="clear" w:color="auto" w:fill="EEF2FF"/>' : '') +
+          '</w:tcPr>' + xmlP(r[c] || '', null, ri === 0) + '</w:tc>';
+      }
+      xml += '</w:tr>';
     });
     return xml + '</w:tbl>' + xmlP('');
   }
@@ -414,8 +551,26 @@
         return '<c r="' + colName(ci) + (ri + 1) + '" t="inlineStr"><is><t xml:space="preserve">' + esc(c) + '</t></is></c>';
       }).join('') + '</row>';
     }).join('');
+    var maxCol = 0;
+    rows.forEach(function (r) { if (r.length > maxCol) maxCol = r.length; });
+    var colsXml = maxCol ? '<cols>' + (function () {
+      var out = '';
+      for (var c = 0; c < maxCol; c++) {
+        var w = 10;
+        rows.forEach(function (r) {
+          var cell = stripInline(r[c] || ''), lw = 0, best = 0;
+          for (var j = 0; j < cell.length; j++) {
+            if (cell[j] === '\n') { best = Math.max(best, lw); lw = 0; }
+            else lw += cell.charCodeAt(j) > 255 ? 2 : 1;
+          }
+          w = Math.max(w, Math.max(best, lw));
+        });
+        out += '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + Math.min(60, Math.max(10, w + 2)) + '" customWidth="1"/>';
+      }
+      return out;
+    })() + '</cols>' : '';
     var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + sheetData + '</sheetData></worksheet>';
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + colsXml + '<sheetData>' + sheetData + '</sheetData></worksheet>';
     var wbXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
       '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>';
@@ -866,7 +1021,7 @@
       vname.textContent = name;
       if (rec.kind === 'image') vbody.innerHTML = '<img src="' + rec.data + '" alt="' + esc(name) + '">';
       else if (rec.kind === 'office' && String(rec.data).indexOf('data:') !== 0) vbody.innerHTML = '<iframe id="aa-ws-frame" title="office"></iframe>';
-      else if (rec.kind === 'office') vbody.innerHTML = '<pre style="font-size:12px;line-height:1.7;white-space:pre-wrap">' + esc(ooxmlToText(rec.data) || '（空文档）') + '</pre><div class="aa-ws-bin">真 Office 格式（docx/xlsx/pptx），点击右上「下载」用 Office / WPS 打开</div>';
+      else if (rec.kind === 'office') vbody.innerHTML = '<pre style="font-size:12px;line-height:1.7;white-space:pre-wrap">' + esc(ooxmlToText(rec.data) || '（空文档）') + '</pre>';
       else if (rec.kind === 'text') vbody.innerHTML = '<pre>' + esc(rec.data) + '</pre>';
       else vbody.innerHTML = '<div class="aa-ws-bin">二进制文件暂不支持预览<br>可直接下载查看</div>';
       view.classList.add('open');
