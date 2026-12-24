@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.0
-// @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（doc/xls）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
+// @version      1.1.1
+// @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
@@ -15,7 +15,12 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.1（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ *
+ * v1.1.1 修复：
+ * - 下载的 docx/xlsx/pptx 损坏：OOXML 文档以 dataURL(base64) 存储，但 recBlob 只对 image/binary
+ *   解码，office 走了纯文本分支把整串 "data:...;base64,..." 写进文件（表现为打开全是乱码/文件损坏）。
+ *   现改为按 dataURL 通用解码还原原始二进制字节；dataUri 兜底也不再二次包装已有 dataURL。
  *
  * v1.1.0：
  * - 真 OOXML 生成：ws_write_office 现在输出真正的 Word(.docx) / Excel(.xlsx) / PowerPoint(.pptx)
@@ -151,7 +156,7 @@
     return 'binary';
   }
   function dataUri(rec) {
-    if (rec.kind === 'image') return rec.data; // dataURL
+    if (String(rec.data).indexOf('data:') === 0) return rec.data; // 已是 dataURL（图片 / 上传的二进制 / 真 OOXML Office）
     return 'data:' + rec.mime + ';charset=utf-8,' + encodeURIComponent(rec.data);
   }
 
@@ -165,13 +170,24 @@
      ② GM_download ③ data: 回退 */
   function recBlob(rec) {
     var mime = rec.mime || 'application/octet-stream';
-    if (rec.kind === 'image' || rec.kind === 'binary') {
-      var b64 = String(rec.data).indexOf(',') !== -1 ? String(rec.data).split(',')[1] : String(rec.data);
-      var bin = atob(b64), u8 = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      return new Blob([u8], { type: mime });
+    var s = String(rec.data || '');
+    // 任何 dataURL（image / binary / 真 docx·xlsx·pptx）都还原为原始字节，不能把 base64 文本当文件内容
+    if (s.indexOf('data:') === 0) {
+      var comma = s.indexOf(',');
+      var head = s.slice(0, comma), payload = s.slice(comma + 1);
+      if (/;base64/i.test(head)) {
+        var bin = atob(payload), u8 = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        return new Blob([u8], { type: mime });
+      }
+      return new Blob([decodeURIComponent(payload)], { type: mime });
     }
-    return new Blob([String(rec.data)], { type: mime + ';charset=utf-8' });
+    if (rec.kind === 'image' || rec.kind === 'binary') {
+      var bin2 = atob(s), u82 = new Uint8Array(bin2.length);
+      for (var j = 0; j < bin2.length; j++) u82[j] = bin2.charCodeAt(j);
+      return new Blob([u82], { type: mime });
+    }
+    return new Blob([s], { type: mime + ';charset=utf-8' });
   }
   function triggerDownload(name) {
     var rec = get(name);
