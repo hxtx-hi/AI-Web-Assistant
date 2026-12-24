@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.1
+// @version      1.1.2
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,7 +15,9 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.1（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.2（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ *
+ * v1.1.2：界面统一 aichat 风格（白底细线、精简文案），保留原有图标与主题色。
  *
  * v1.1.1 修复：
  * - 下载的 docx/xlsx/pptx 损坏：OOXML 文档以 dataURL(base64) 存储，但 recBlob 只对 image/binary
@@ -763,36 +765,35 @@
     var css = '' +
       '#aa-ws{position:absolute;inset:0;z-index:12;display:none;}' +
       '#aa-ws.open{display:flex;}' +
-      '#aa-ws .aa-ws-mask{position:absolute;inset:0;background:rgba(0,0,0,.36);}' +
-      '#aa-ws .aa-ws-card{position:relative;margin:auto;width:340px;max-width:calc(100% - 24px);max-height:calc(100% - 40px);background:#fff;border-radius:18px;box-shadow:0 18px 56px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;}' +
-      '#aa-ws-head{display:flex;align-items:center;gap:8px;padding:13px 14px 10px;flex-shrink:0;}' +
-      '#aa-ws-head b{font-size:15px;color:#0f1115;flex:1;}' +
+      '#aa-ws .aa-ws-mask{position:absolute;inset:0;background:rgba(0,0,0,.32);}' +
+      '#aa-ws .aa-ws-card{position:relative;margin:auto;width:340px;max-width:calc(100% - 24px);max-height:calc(100% - 40px);background:#fff;border-radius:18px;box-shadow:0 14px 48px rgba(15,23,42,.15);display:flex;flex-direction:column;overflow:hidden;}' +
+      '#aa-ws-head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;flex-shrink:0;}' +
+      '#aa-ws-head b{font-size:15px;color:#0f1115;flex:1;font-weight:600;}' +
       '#aa-ws-usage{font-size:11px;color:#9ca3af;flex:none;}' +
       '#aa-ws-x{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:#f1f3f5;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
       '#aa-ws-x svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;}' +
-      '#aa-ws-list{flex:1;overflow-y:auto;padding:0 14px 8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
-      '.aa-ws-row{display:flex;align-items:center;gap:8px;padding:10px 2px;border-bottom:1px solid rgba(0,0,0,.06);}' +
+      '#aa-ws-list{flex:1;overflow-y:auto;padding:0 16px 8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
+      '.aa-ws-row{display:flex;align-items:center;gap:8px;padding:11px 2px;border-bottom:1px solid rgba(0,0,0,.06);}' +
       '.aa-ws-row .aa-ws-ico{width:30px;height:30px;flex:none;border-radius:8px;background:rgba(var(--aa-c1-rgb,.2),.1);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--aa-c1,#4f7cff);font-weight:700;}' +
       '.aa-ws-row .aa-ws-meta{flex:1;min-width:0;}' +
       '.aa-ws-row .aa-ws-name{font-size:13px;color:#0f1115;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
       '.aa-ws-row .aa-ws-sub{font-size:11px;color:#9ca3af;margin-top:2px;}' +
-      '.aa-ws-row .aa-ws-act{flex:none;display:flex;gap:4px;}' +
-      '.aa-ws-row .aa-ws-act button{border:0;background:transparent;color:#4f7cff;font-size:12px;padding:4px 5px;cursor:pointer;border-radius:6px;}' +
-      '.aa-ws-row .aa-ws-act button.del{color:#ef4444;}' +
-      '.aa-ws-row .aa-ws-act button:active{background:rgba(0,0,0,.06);}' +
+      '.aa-ws-row .aa-ws-act{flex:none;display:flex;gap:2px;}' +
+      '.aa-ws-row .aa-ws-act button{border:0;background:transparent;color:var(--aa-c1,#4f7cff);font-size:12px;padding:4px 6px;cursor:pointer;border-radius:6px;font-family:inherit;}' +
+      '.aa-ws-row .aa-ws-act button.del{color:#adb2b8;}' +
+      '.aa-ws-row .aa-ws-act button:active{background:rgba(0,0,0,.05);}' +
       '#aa-ws-empty{padding:30px 0;text-align:center;font-size:13px;color:#9ca3af;}' +
-      '#aa-ws-foot{padding:10px 14px 13px;border-top:1px solid rgba(0,0,0,.07);flex-shrink:0;display:flex;gap:8px;}' +
-      '#aa-ws-foot button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(0,0,0,.1);background:#fff;font-size:13px;cursor:pointer;color:#374151;}' +
-      '#aa-ws-foot button.primary{background:var(--aa-c1,#4f7cff);color:#fff;border-color:var(--aa-c1);}' +
+      '#aa-ws-foot{padding:10px 16px 13px;border-top:1px solid rgba(0,0,0,.06);flex-shrink:0;display:flex;gap:8px;}' +
+      '#aa-ws-foot button{flex:1;padding:9px;border-radius:14px;border:0;background:#f5f6f7;font-size:13px;cursor:pointer;color:#0f1115;font-family:inherit;}' +
       '#aa-ws-view{position:absolute;inset:0;background:#fff;display:none;flex-direction:column;}' +
       '#aa-ws-view.open{display:flex;}' +
-      '#aa-ws-vhead{display:flex;align-items:center;gap:8px;padding:13px 14px;border-bottom:1px solid rgba(0,0,0,.07);flex-shrink:0;}' +
+      '#aa-ws-vhead{display:flex;align-items:center;gap:8px;padding:13px 16px;border-bottom:1px solid rgba(0,0,0,.06);flex-shrink:0;}' +
       '#aa-ws-vname{flex:1;min-width:0;font-size:14px;font-weight:600;color:#0f1115;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
-      '#aa-ws-vdl{border:0;background:rgba(var(--aa-c1-rgb,.2),.12);color:var(--aa-c1,#4f7cff);font-size:12px;padding:7px 10px;border-radius:8px;cursor:pointer;flex:none;}' +
+      '#aa-ws-vdl{border:0;background:rgba(var(--aa-c1-rgb),.12);color:var(--aa-c1,#4f7cff);font-size:12px;padding:7px 11px;border-radius:14px;cursor:pointer;flex:none;font-family:inherit;}' +
       '#aa-ws-vback{width:30px;height:30px;flex:none;border:0;border-radius:9px;background:#f1f3f5;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
       '#aa-ws-vback svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;}' +
-      '#aa-ws-vbody{flex:1;overflow:auto;padding:12px 14px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
-      '#aa-ws-vbody pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.7;color:#1f2937;font-family:ui-monospace,Menlo,Consolas,monospace;}' +
+      '#aa-ws-vbody{flex:1;overflow:auto;padding:12px 16px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
+      '#aa-ws-vbody pre{white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.7;color:#0f1115;font-family:ui-monospace,Menlo,Consolas,monospace;}' +
       '#aa-ws-vbody img{max-width:100%;border-radius:8px;display:block;}' +
       '#aa-ws-vbody iframe{width:100%;height:100%;border:1px solid rgba(0,0,0,.08);border-radius:8px;background:#fff;}' +
       '#aa-ws-vbody .aa-ws-bin{font-size:13px;color:#6b7280;text-align:center;padding:40px 0;}';
@@ -845,7 +846,7 @@
       var map = loadAll();
       usage.textContent = fmtSize(totalSize(map)) + ' / ' + fmtSize(MAX_TOTAL);
       var names = Object.keys(map).sort(function (a, b) { return map[b].ts - map[a].ts; });
-      if (!names.length) { list.innerHTML = '<div id="aa-ws-empty">工作区还是空的<br>上传文件，或让 AI 帮你创建</div>'; return; }
+      if (!names.length) { list.innerHTML = '<div id="aa-ws-empty">暂无文件</div>'; return; }
       list.innerHTML = names.map(function (n) {
         var r = map[n];
         return '<div class="aa-ws-row" data-fn="' + esc(n) + '">' +
