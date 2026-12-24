@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.4
+// @version      1.1.5
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,9 +15,9 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.4（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.5（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
  *
- * v1.1.4：DOCX 支持富文本（颜色/字号/加粗/下划线/斜体/字体/高亮）与按内容分配表格列宽；去掉 Office 预览废话。
+ * v1.1.5：容量上限放宽（单文件 2.5MB→50MB、文本 200KB→2MB、总量 4.5MB→200MB），\n *         解除历史 localStorage 5MB 配额遗留限制；超 4MB 跳过 localStorage 镜像写入仅用 GM 主存储。\n * v1.1.4：DOCX 支持富文本（颜色/字号/加粗/下划线/斜体/字体/高亮）与按内容分配表格列宽；去掉 Office 预览废话。
  * v1.1.3：文件弹窗固定尺寸对齐设置页，文件行名称/详情分行避免挤压。
  * v1.1.2：界面统一 aichat 风格（白底细线、精简文案），保留原有图标与主题色。
  *
@@ -49,8 +49,8 @@
  *   可下载/预览的文件卡片（渲染器由本脚本经 window.AIWorkspace.fileCard 提供）。
  *
  * 工作区（持久化目录）：
- * - 存储于 localStorage 命名空间 aiwebassist_ws_（同时镜像 GM_setValue），即"持久化区里的工作目录"；
- * - 单文件上限 2.5MB、总容量 4.5MB（localStorage 配额安全线），文本类另限 200KB；
+ * - 存储于 GM 存储命名空间 aiwebassist_ws_files（同源 localStorage 镜像兜底），即"持久化区里的工作目录"；
+ * - 单文件上限 50MB、总容量 200MB，文本类另限 2MB（实际受脚本管理器 GM 配额约束）；
  * - Office 文档采用 Word/Excel 原生兼容的 HTML 格式（.doc/.xls，双击即可用 Office/WPS 打开），AI 写入
  *   时传 Markdown/表格文本，由本脚本转成 doc/xls；读取时提取纯文本返回。
  *
@@ -63,9 +63,12 @@
 
   var W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
   var NS = 'aiwebassist_ws_';
-  var MAX_FILE = 2.5 * 1024 * 1024;   // 单文件上限
-  var MAX_TEXT = 200 * 1024;          // 文本类上限
-  var MAX_TOTAL = 4.5 * 1024 * 1024;  // 工作区总容量
+  /* 容量上限：早期以 localStorage 为主存储时受浏览器 5MB 配额限制（4.5MB 安全线），
+     现主存储已迁至 GM 存储（容量远大于 localStorage），相应放宽；实际写入仍受脚本管理器
+     配额约束，超限时 GM_setValue 抛错由 saveAll 捕获并提示。 */
+  var MAX_FILE = 50 * 1024 * 1024;    // 单文件上限 50MB
+  var MAX_TEXT = 2 * 1024 * 1024;     // 文本类上限 2MB
+  var MAX_TOTAL = 200 * 1024 * 1024;  // 工作区总容量 200MB
 
   /* ============ 工作区存储层（GM 为主 = 跨页共享；localStorage 仅作同源镜像兜底） ============
      Via / Tampermonkey 的 GM 存储由脚本管理器统一持有，任意网站下读写同一份 → 跨页同步；
@@ -85,7 +88,10 @@
   function saveAll(map) {
     var s = JSON.stringify(map), ok = false;
     try { if (typeof GM_setValue === 'function') { GM_setValue(NS + 'files', s); ok = true; } } catch (e) {}
-    try { W.localStorage.setItem(NS + 'files', s); } catch (e) {}
+    // localStorage 仅作同源镜像兜底（配额约 5MB）：超过安全线就跳过，避免每次全量写入触发配额异常
+    if (s.length < 4 * 1024 * 1024) {
+      try { W.localStorage.setItem(NS + 'files', s); } catch (e) {}
+    }
     return ok;
   }
   function totalSize(map) {
