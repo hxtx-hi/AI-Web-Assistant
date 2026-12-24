@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.3
+// @version      2.6.4
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -1285,6 +1285,7 @@
     '#aa-msgs{flex:1;overflow-y:auto;padding:16px 16px;background:#fff;-webkit-overflow-scrolling:touch;}' +
     /* content-visibility:auto：视口外的历史消息跳过布局与绘制，长对话滚动/合成大幅减负 */
     '.aa-msg{margin-bottom:16px;display:flex;flex-direction:column;content-visibility:auto;contain-intrinsic-size:auto 96px;}.aa-msg.user{align-items:flex-end;}.aa-msg.assistant{align-items:flex-start;}' +
+    '.aa-welcome{min-height:60vh;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px 20px;color:var(--aa-c1);font-size:24px;font-weight:600;letter-spacing:.02em;line-height:1.4;}' +
     '.aa-bubble{max-width:calc(100% - 48px);padding:10px 15px;border-radius:18px;font-size:15px;line-height:1.7;word-break:break-word;}' +
     '.aa-msg.user .aa-bubble{background:rgba(var(--aa-c1-rgb),.1);color:#0f1115;border-bottom-right-radius:6px;}' +
     '.aa-msg.assistant .aa-bubble{background:transparent;color:#0f1115;border-radius:0;padding:0;width:100%;max-width:100%;}' +
@@ -1919,7 +1920,7 @@
       var typingOn = !!(W.AIAssistant && W.AIAssistant._typing);
       var items = [];
       if (!conv.messages.length) {
-        items.push({ sig: 'welcome', html: '<div class="aa-msg assistant" data-gsig="welcome"><div class="aa-bubble">有什么可以帮你？</div></div>' });
+        items.push({ sig: 'welcome', html: '<div class="aa-welcome" data-gsig="welcome">有什么可以帮你？</div>' });
       } else {
         for (var gi = 0; gi < groups.length; gi++) {
           var g = groups[gi];
