@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.4
+// @version      2.6.5
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -1328,16 +1328,23 @@
     '.aa-sumcard .aa-sumtext{color:var(--aa-muted,#6b7280);font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto;overscroll-behavior:contain;}' +
     '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
     '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
-    '#aa-inputbar{border-top:1px solid rgba(0,0,0,.06);background:#fff;padding:10px 14px 12px;display:flex;flex-direction:column;gap:8px;}' +
-    '.aa-ctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}' +
+    /* 底部输入框：模仿 aichat 一体化圆角卡片（细边框 + 上方输入 + 下方圆形工具行） */
+    '#aa-inputbar{border-top:0;background:#fff;padding:8px 12px 12px;}' +
+    '.aa-composer{border:1px solid rgba(0,0,0,.1);border-radius:20px;background:#fff;padding:10px 10px 8px;display:flex;flex-direction:column;gap:6px;box-shadow:0 2px 10px rgba(15,23,42,.04);}' +
+    '#aa-input{width:100%;resize:none;border:0;outline:none;background:transparent;padding:4px 6px;font-size:15px;line-height:1.5;max-height:110px;min-height:38px;font-family:inherit;color:#0f1115;}' +
+    '#aa-input::placeholder{color:#9ca3af;}' +
+    '.aa-combar{display:flex;align-items:center;justify-content:space-between;gap:6px;}' +
+    '.aa-comleft,.aa-comright{display:flex;align-items:center;gap:6px;min-width:0;}' +
+    '.aa-circ{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:#61666b;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0;font-family:inherit;}' +
+    '.aa-circ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
+    '.aa-circ:active{background:rgba(var(--aa-c1-rgb),.1);}' +
     '.aa-sel{border:0;border-radius:8px;padding:5px 8px;font-size:12px;background:#f1f3f5;color:#374151;max-width:46%;font-family:inherit;}' +
-    '.aa-toggle{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#61666b;cursor:pointer;background:#f1f3f5;border:0;border-radius:16px;padding:5px 10px;}' +
-    '.aa-toggle.on{background:rgba(var(--aa-c1-rgb),.12);color:var(--aa-c1);}.aa-dot{width:7px;height:7px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
-    '.aa-row{display:flex;gap:8px;align-items:flex-end;}' +
-    '#aa-input{flex:1;resize:none;border:0;border-radius:14px;padding:11px 14px;font-size:14px;line-height:1.5;max-height:110px;min-height:44px;font-family:inherit;outline:none;background:#f5f6f7;color:#0f1115;}' +
-    '#aa-input:focus{background:#f1f3f5;}' +
-    '#aa-send{width:42px;height:42px;flex:none;border:0;border-radius:12px;background:linear-gradient(135deg,var(--aa-c1),var(--aa-c2));color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(var(--aa-c1-rgb),.3);}' +
-    '#aa-send:disabled{opacity:.5;}#aa-send svg{width:20px;height:20px;fill:currentColor;}' +
+    '.aa-toggle{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:#61666b;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;font-family:inherit;}' +
+    '.aa-toggle .aa-tlabel{display:none;}' +
+    '.aa-toggle.on{color:var(--aa-c1);border-color:rgba(var(--aa-c1-rgb),.4);background:rgba(var(--aa-c1-rgb),.08);}' +
+    '.aa-dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
+    '#aa-send{width:32px;height:32px;flex:none;border:0;border-radius:50%;background:rgba(var(--aa-c1-rgb),.18);color:var(--aa-c1);display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
+    '#aa-send:disabled{opacity:.45;}#aa-send svg{width:17px;height:17px;fill:currentColor;}' +
     '#aa-drawer{position:absolute;inset:0;z-index:5;display:flex;transform:translateX(-100%);transition:transform .32s cubic-bezier(.34,1.3,.5,1);}' +
     '#aa-drawer.open{transform:translateX(0);}#aa-drawer .aa-mask{position:absolute;inset:0;background:rgba(15,23,42,.32);}' +
     '#aa-drawer .aa-side{position:relative;width:82%;max-width:320px;height:100%;background:#fff;display:flex;flex-direction:column;}' +
@@ -1377,10 +1384,10 @@
     '#aa-msgs,#aa-convlist,.aa-set,.aa-tline-detail,.aa-bubble pre,.aa-bubble .katex-display{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}' +
     /* 自定义模型下拉菜单（模仿 aichat 胶囊按钮，替代原生 select） */
     '.aa-modelbox{position:relative;display:inline-flex;max-width:60%;}' +
-    '.aa-modelbtn{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:0;border-radius:16px;padding:5px 9px 5px 7px;font-size:12px;background:#f1f3f5;color:#374151;cursor:pointer;font-family:inherit;white-space:nowrap;}' +
-    '.aa-modelbtn .aa-mico{flex:none;width:15px;height:15px;display:flex;align-items:center;justify-content:center;}' +
-    '.aa-modelbtn .aa-mico svg{width:14px;height:14px;}' +
-    '.aa-modelbtn .aa-mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;}' +
+    '.aa-modelbtn{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:var(--aa-c1);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;font-family:inherit;}' +
+    '.aa-modelbtn .aa-mico{flex:none;width:17px;height:17px;display:flex;align-items:center;justify-content:center;}' +
+    '.aa-modelbtn .aa-mico svg{width:17px;height:17px;}' +
+    '.aa-modelbtn .aa-mname,.aa-modelbtn .aa-mcaret{display:none;}' +
     '.aa-modelbtn .aa-mcaret{font-size:10px;color:var(--aa-c1);transition:transform .2s;flex:none;}.aa-btnline button,.aa-switch,.aa-new,#aa-send,.aa-ib,.aa-modelbtn{transition:transform .18s cubic-bezier(.34,1.5,.55,1),background .2s,box-shadow .2s;}.aa-btnline button:active,.aa-switch:active,.aa-new:active,.aa-ib:active,.aa-modelbtn:active{transform:scale(.92);}' +
     '.aa-modelbox.open .aa-mcaret{transform:rotate(180deg);}' +
     '.aa-modelmenu{position:absolute;left:0;bottom:calc(100% + 6px);opacity:0;visibility:hidden;transform:translateY(8px) scale(.96);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:14px;padding:5px;z-index:40;}' +
@@ -1398,7 +1405,8 @@
     '.aa-ddbtn:focus{outline:none;border-color:var(--aa-c1);}' +
     '.aa-ddbtn .aa-ddcaret{font-size:10px;color:#9ca3af;transition:transform .2s;flex:none;}' +
     '.aa-dd.open .aa-ddcaret{transform:rotate(180deg);}' +
-    '.aa-ddbtn-sm{border:0;background:#f1f3f5;border-radius:16px;padding:5px 9px;font-size:12px;color:#374151;min-width:0;gap:5px;}' +
+    '.aa-ddbtn-sm{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:50%;padding:0;font-size:11px;color:#61666b;min-width:0;gap:0;justify-content:center;}' +
+    '.aa-ddbtn-sm .aa-ddcaret{display:none;}' +
     '.aa-field .aa-dd{width:100%;display:flex;}.aa-field .aa-ddbtn{flex:1;width:100%;}' +
     '.aa-ddmenu{position:absolute;left:0;top:calc(100% + 6px);min-width:100%;max-height:240px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(-6px);transform-origin:top left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
     '.aa-dd.open .aa-ddmenu{opacity:1;visibility:visible;transform:none;}' +
@@ -1406,8 +1414,8 @@
     '.aa-dd.up.open .aa-ddmenu{transform:none;}' +
     /* 输入区「+」按钮与附件菜单 */
     '.aa-plusbox{position:relative;display:inline-flex;flex:none;}' +
-    '.aa-plus{width:42px;height:42px;flex:none;border:1px solid rgba(0,0,0,.08);background:#fff;border-radius:12px;color:#4b5563;display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
-    '.aa-plus svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;}' +
+    '.aa-plus{width:32px;height:32px;flex:none;border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:50%;color:#61666b;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;}' +
+    '.aa-plus svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;}' +
     '.aa-plus:active{transform:scale(.92);}' +
     '.aa-plusmenu{position:absolute;left:0;bottom:calc(100% + 8px);min-width:150px;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(6px);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
     '.aa-plusbox.open .aa-plusmenu{opacity:1;visibility:visible;transform:none;}' +
@@ -1467,30 +1475,34 @@
           '</div>' +
           '<div id="aa-msgs"></div>' +
           '<div id="aa-inputbar">' +
-            '<div class="aa-ctl">' +
-              '<div class="aa-modelbox" id="aa-modelbox">' +
-                '<button class="aa-modelbtn" id="aa-modelbtn" type="button" title="选择对话模型">' +
-                  '<span class="aa-mico">' + ICON_BOT + '</span>' +
-                  '<span class="aa-mname" id="aa-mname">选择模型</span>' +
-                  '<span class="aa-mcaret">▾</span>' +
-                '</button>' +
-                '<div class="aa-modelmenu" id="aa-modelmenu"></div>' +
-              '</div>' +
-              '<span class="aa-toggle on" id="aa-think"><span class="aa-dot"></span>思考</span>' +
-              '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页"><span class="aa-dot"></span>读网页</span>' +
-              '<span id="aa-depthbox"></span>' +
-            '</div>' +
-            '<div class="aa-attline" id="aa-attach" style="display:none"></div>' +
-            '<div class="aa-row">' +
-              '<div class="aa-plusbox" id="aa-plusbox">' +
-                '<button class="aa-plus" id="aa-plus" type="button" title="添加图片 / 文件">' + ICON_PLUS + '</button>' +
-                '<div class="aa-plusmenu" id="aa-plusmenu">' +
-                  '<div class="aa-mopt" data-act="image"><span class="aa-mo-ico">' + ICON_IMG + '</span><span class="aa-mo-name">图片</span></div>' +
-                  '<div class="aa-mopt" data-act="file"><span class="aa-mo-ico">' + ICON_FILE + '</span><span class="aa-mo-name">文件</span></div>' +
+            '<div class="aa-composer">' +
+              '<textarea id="aa-input" rows="1" placeholder="给 AI 发送消息"></textarea>' +
+              '<div class="aa-attline" id="aa-attach" style="display:none"></div>' +
+              '<div class="aa-combar">' +
+                '<div class="aa-comleft">' +
+                  '<div class="aa-modelbox" id="aa-modelbox">' +
+                    '<button class="aa-modelbtn" id="aa-modelbtn" type="button" title="选择对话模型">' +
+                      '<span class="aa-mico">' + ICON_BOT + '</span>' +
+                      '<span class="aa-mname" id="aa-mname">选择模型</span>' +
+                      '<span class="aa-mcaret">▾</span>' +
+                    '</button>' +
+                    '<div class="aa-modelmenu" id="aa-modelmenu"></div>' +
+                  '</div>' +
+                  '<span class="aa-toggle on" id="aa-think" title="深度思考"><span class="aa-dot"></span><span class="aa-tlabel">思考</span></span>' +
+                  '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页"><span class="aa-dot"></span><span class="aa-tlabel">读网页</span></span>' +
+                  '<span id="aa-depthbox"></span>' +
+                '</div>' +
+                '<div class="aa-comright">' +
+                  '<div class="aa-plusbox" id="aa-plusbox">' +
+                    '<button class="aa-plus" id="aa-plus" type="button" title="添加图片 / 文件">' + ICON_PLUS + '</button>' +
+                    '<div class="aa-plusmenu" id="aa-plusmenu">' +
+                      '<div class="aa-mopt" data-act="image"><span class="aa-mo-ico">' + ICON_IMG + '</span><span class="aa-mo-name">图片</span></div>' +
+                      '<div class="aa-mopt" data-act="file"><span class="aa-mo-ico">' + ICON_FILE + '</span><span class="aa-mo-name">文件</span></div>' +
+                    '</div>' +
+                  '</div>' +
+                  '<button id="aa-send">' + ICON_SEND + '</button>' +
                 '</div>' +
               '</div>' +
-              '<textarea id="aa-input" rows="1" placeholder="发消息…"></textarea>' +
-              '<button id="aa-send">' + ICON_SEND + '</button>' +
             '</div>' +
           '</div>' +
           '<div id="aa-drawer"><div class="aa-mask" id="aa-mask"></div><div class="aa-side">' +
@@ -1678,6 +1690,7 @@
       var list = models.slice();
       if (list.indexOf(current) === -1) list.unshift(current);
       modelName.textContent = current;
+      if (input) input.placeholder = '给 ' + current + ' 发送消息';
       modelMenu.innerHTML = list.map(function (m) {
         var active = m === current;
         return '<div class="aa-mopt' + (active ? ' active' : '') + '" data-model="' + esc(m) + '">' +

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.2
+// @version      1.1.3
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,8 +15,9 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.2（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.3（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
  *
+ * v1.1.3：文件弹窗固定尺寸对齐设置页，文件行名称/详情分行避免挤压。
  * v1.1.2：界面统一 aichat 风格（白底细线、精简文案），保留原有图标与主题色。
  *
  * v1.1.1 修复：
@@ -763,10 +764,11 @@
 
   function injectStyle() {
     var css = '' +
-      '#aa-ws{position:absolute;inset:0;z-index:12;display:none;}' +
+      '#aa-ws{position:absolute;inset:0;z-index:12;display:none;align-items:center;justify-content:center;padding:14px;}' +
       '#aa-ws.open{display:flex;}' +
-      '#aa-ws .aa-ws-mask{position:absolute;inset:0;background:rgba(0,0,0,.32);}' +
-      '#aa-ws .aa-ws-card{position:relative;margin:auto;width:340px;max-width:calc(100% - 24px);max-height:calc(100% - 40px);background:#fff;border-radius:18px;box-shadow:0 14px 48px rgba(15,23,42,.15);display:flex;flex-direction:column;overflow:hidden;}' +
+      '#aa-ws .aa-ws-mask{position:absolute;inset:0;background:rgba(0,0,0,.36);}' +
+      '#aa-ws .aa-ws-card{position:relative;width:340px;height:470px;max-width:calc(100% - 28px);max-height:88%;background:#fff;border-radius:20px;box-shadow:0 18px 56px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden;}' +
+      '@media (max-width:600px){#aa-ws{padding:0;align-items:flex-end;}#aa-ws .aa-ws-card{width:100%;max-width:none;height:78%;max-height:none;border-radius:20px 20px 0 0;}}' +
       '#aa-ws-head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;flex-shrink:0;}' +
       '#aa-ws-head b{font-size:15px;color:#0f1115;flex:1;font-weight:600;}' +
       '#aa-ws-usage{font-size:11px;color:#9ca3af;flex:none;}' +
@@ -775,14 +777,14 @@
       '#aa-ws-list{flex:1;overflow-y:auto;padding:0 16px 8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}' +
       '.aa-ws-row{display:flex;align-items:center;gap:8px;padding:11px 2px;border-bottom:1px solid rgba(0,0,0,.06);}' +
       '.aa-ws-row .aa-ws-ico{width:30px;height:30px;flex:none;border-radius:8px;background:rgba(var(--aa-c1-rgb,.2),.1);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--aa-c1,#4f7cff);font-weight:700;}' +
-      '.aa-ws-row .aa-ws-meta{flex:1;min-width:0;}' +
-      '.aa-ws-row .aa-ws-name{font-size:13px;color:#0f1115;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
-      '.aa-ws-row .aa-ws-sub{font-size:11px;color:#9ca3af;margin-top:2px;}' +
-      '.aa-ws-row .aa-ws-act{flex:none;display:flex;gap:2px;}' +
+      '.aa-ws-row .aa-ws-meta{flex:1;min-width:0;display:block;}' +
+      '.aa-ws-row .aa-ws-name{display:block;font-size:13px;color:#0f1115;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+      '.aa-ws-row .aa-ws-sub{display:block;font-size:11px;color:#9ca3af;margin-top:2px;}' +
+      '.aa-ws-row .aa-ws-act{flex:none;display:flex;gap:2px;white-space:nowrap;}' +
       '.aa-ws-row .aa-ws-act button{border:0;background:transparent;color:var(--aa-c1,#4f7cff);font-size:12px;padding:4px 6px;cursor:pointer;border-radius:6px;font-family:inherit;}' +
       '.aa-ws-row .aa-ws-act button.del{color:#adb2b8;}' +
       '.aa-ws-row .aa-ws-act button:active{background:rgba(0,0,0,.05);}' +
-      '#aa-ws-empty{padding:30px 0;text-align:center;font-size:13px;color:#9ca3af;}' +
+      '#aa-ws-empty{height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-size:13px;color:#9ca3af;}' +
       '#aa-ws-foot{padding:10px 16px 13px;border-top:1px solid rgba(0,0,0,.06);flex-shrink:0;display:flex;gap:8px;}' +
       '#aa-ws-foot button{flex:1;padding:9px;border-radius:14px;border:0;background:#f5f6f7;font-size:13px;cursor:pointer;color:#0f1115;font-family:inherit;}' +
       '#aa-ws-view{position:absolute;inset:0;background:#fff;display:none;flex-direction:column;}' +
