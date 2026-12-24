@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.7
+// @version      2.6.8
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
  * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
  * - v2.5.8：设置弹窗改为固定尺寸白色弹层（手机底部弹出 / 桌面居中）+ 左侧导航 + 36×20 药丸开关（风格对齐 aichat，主题色仅作强调色）；删除设置页所有括号说明与冗余提示文案，取消/保存按钮合并为右上角 ✕ 保存并关闭；整体界面改为白色实底风格（面板/头部/消息区/输入区/抽屉），AI 气泡浅灰实底；修复设置 ✕ 图标无描边不可见的问题；关闭态面板/悬浮球挂 visibility:hidden 彻底移出合成层，渲染缓存 _ghtml/_gsig 不再随持久化落盘（空闲卡顿优化）
@@ -82,15 +83,18 @@
     theme: 'teyvat'
   };
 
-  /* 上下文参数：可自定义（大窗口模型如千问 262k 可调大），带值域约束 */
+  /* 上下文参数：可自定义（大窗口模型如千问 262k 可调大），带值域约束。
+     以用户设定的「压缩触发阈值」为准：若阈值高于硬预算的 80%，自动抬高硬预算而非压低阈值，
+     否则设置 161k 会被默认 24k 预算钳到 19.2k 提前压缩。 */
   function ctxParams(cfg) {
+    var compactAt = Math.round(+cfg.compactAt) || 16000;
+    if (compactAt < 2000) compactAt = 2000;
+    if (compactAt > 999999) compactAt = 999999;
     var budget = Math.round(+cfg.ctxBudget) || 24000;
     if (budget < 4000) budget = 4000;
     if (budget > 999999) budget = 999999;
-    var compactAt = Math.round(+cfg.compactAt) || Math.round(budget * 0.66);
-    if (compactAt < 2000) compactAt = 2000;
-    var maxCompact = Math.round(budget * 0.8);
-    if (compactAt > maxCompact) compactAt = maxCompact; // 压缩阈值必须低于硬预算，留出生成空间
+    var minBudget = Math.ceil(compactAt / 0.8); // 阈值为预算的 80%，留出生成空间
+    if (budget < minBudget) budget = Math.min(minBudget, 999999);
     return { budget: budget, compactAt: compactAt };
   }
 
@@ -171,17 +175,22 @@
   }
   /* 持久化时剥离截图 base64：图片只作为当轮多模态内容留在内存，不写入 GM/localStorage，
      否则几张长截图的 base64 会撑爆存储配额，导致后续页面脚本读取/写入异常甚至不加载。 */
+  function cleanMsg(m) {
+    var o = {};
+    // 剥离图片与运行期缓存字段（_ghtml/_gsig 渲染缓存可能达数 MB，落盘会拖慢序列化与启动解析）
+    for (var k in m) if (k !== 'image' && k !== 'images' && k.charAt(0) !== '_') o[k] = m[k];
+    return o;
+  }
   function stripImages(list) {
     return list.map(function (c) {
       return {
         id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
         crematorium: c.crematorium,
-        messages: (c.messages || []).map(function (m) {
-          var o = {};
-          // 剥离图片与运行期缓存字段（_ghtml/_gsig 渲染缓存可能达数 MB，落盘会拖慢序列化与启动解析）
-          for (var k in m) if (k !== 'image' && k !== 'images' && k.charAt(0) !== '_') o[k] = m[k];
-          return o;
-        })
+        // 压缩归档原文：随会话落盘，供页面展开查看与 AI 召回，但同样剥离图片 base64
+        archive: (c.archive || []).map(function (a) {
+          return { id: a.id, count: a.count, ts: a.ts, messages: (a.messages || []).map(cleanMsg) };
+        }),
+        messages: (c.messages || []).map(cleanMsg)
       };
     });
   }
@@ -505,7 +514,7 @@
     } }
   ];
 
-  var TOOL_LABEL = { read_page: '网页读取', fetch_page: '获取网页', click_element: '模拟点击', type_input: '输入文本', screenshot_page: '长截图', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回' };
+  var TOOL_LABEL = { read_page: '网页读取', fetch_page: '获取网页', click_element: '模拟点击', type_input: '输入文本', screenshot_page: '长截图', navigate: '网页跳转', web_search: '联网搜索', necromancy: '记忆召回', recall_archive: '原文召回' };
 
   /* 工具说明（设置→工具 标签页展示） */
   var TOOL_DESC = {
@@ -516,7 +525,8 @@
     screenshot_page: { name: '长截图',   d: '整页长截图，以图片返回给 AI 查看' },
     navigate:        { name: '网页跳转', d: '跳转到指定网址' },
     web_search:      { name: '联网搜索', d: 'Exa / DuckDuckGo 联网搜索' },
-    necromancy:      { name: '记忆召回', d: '凭召回 ID 取回被焚化的记忆原文' }
+    necromancy:      { name: '记忆召回', d: '凭召回 ID 取回被焚化的记忆原文' },
+    recall_archive:  { name: '原文召回', d: '按关键词从已压缩的对话原文中召回完整内容' }
   };
 
   /* 记忆焚化工 CREMATOR 的召回工具：AI 凭墓碑中的召回 ID 取回原文（仅焚化开启时注入） */
@@ -526,6 +536,16 @@
     parameters: { type: 'object', properties: {
       recallId: { type: 'string', description: '墓碑中标注的召回 ID，如 mem-a3f2c1' }
     }, required: ['recallId'] }
+  } };
+
+  /* 上下文压缩后的原文召回工具：仅当当前会话存在压缩归档时注入，按关键词取回完整原文 */
+  var RECALL_TOOL = { type: 'function', function: {
+    name: 'recall_archive',
+    description: '按关键词从已压缩的对话原文中召回完整内容。当压缩摘要缺少某项原始细节（如某网页正文、某次工具结果、用户早先的具体要求）时调用，返回匹配的原文消息。',
+    parameters: { type: 'object', properties: {
+      query: { type: 'string', description: '检索关键词；留空则返回最近的原文消息' },
+      limit: { type: 'integer', description: '最多返回条数，默认 6' }
+    } }
   } };
 
   /* 动态工具集：网页搜索可在设置中关闭（部分网关拦截 Exa 会卡住）；
@@ -556,6 +576,13 @@
       return !(n === 'web_search' && cfg.enableWebSearch === false);
     });
     if (cfg.cremator && tt.necromancy !== false) list = list.concat([NECRO_TOOL]);
+    // 当前会话有压缩归档时才注入原文召回工具（不占无压缩会话的工具位）
+    if (cfg.autoCompact !== false && tt.recall_archive !== false) {
+      var cv = currentConv();
+      if (cv && (cv.archive || []).some(function (a) { return a.messages && a.messages.length; })) {
+        list = list.concat([RECALL_TOOL]);
+      }
+    }
     EXT_TOOLS.forEach(function (et) {
       if (et.def && et.def.function && tt[et.def.function.name] !== false) list.push(et.def);
     });
@@ -1094,6 +1121,37 @@
         }
         return Promise.resolve(JSON.stringify({ success: false, error: '未找到召回 ID ' + rid + ' 对应的记忆（可能已被彻底清除或属于其他会话）' }));
       }
+      if (name === 'recall_archive') {
+        // 压缩原文召回：从当前会话的 archive 账本按关键词检索完整原文
+        var acv = null;
+        try { acv = (typeof currentConv === 'function' ? currentConv() : null); } catch (e3) {}
+        var arcs = (acv && acv.archive) || [];
+        var all = [];
+        for (var ai = 0; ai < arcs.length; ai++) {
+          var ms = (arcs[ai] && arcs[ai].messages) || [];
+          for (var mi = 0; mi < ms.length; mi++) all.push(ms[mi]);
+        }
+        var q = String(args.query || '').trim().toLowerCase();
+        var lim = Math.max(1, Math.min(20, parseInt(args.limit, 10) || 6));
+        var picked = [];
+        for (var pi = all.length - 1; pi >= 0 && picked.length < lim; pi--) {
+          var am = all[pi];
+          var txt = Array.isArray(am.content)
+            ? am.content.map(function (p) { return (p && p.type === 'text') ? p.text : (p && p.type === 'image_url' ? '[图片]' : ''); }).join('\n')
+            : String(am.content || am.text || '');
+          var hay = (txt + ' ' + (am.name || '') + ' ' + (am.role || '')).toLowerCase();
+          if (!q || hay.indexOf(q) !== -1) {
+            var who = am.role === 'user' ? '[用户]' : am.role === 'tool' ? ('[工具·' + toolLabelOf(am.name) + ']') : am.role === 'summary' ? '[早期摘要]' : '[助手]';
+            picked.push(who + ' ' + txt.slice(0, 8000));
+          }
+        }
+        picked.reverse();
+        return Promise.resolve(JSON.stringify({
+          success: true, total: all.length, matched: picked.length,
+          items: picked,
+          note: picked.length ? '以上为已压缩原文中匹配的完整消息' : '归档原文中未找到匹配内容'
+        }));
+      }
       return Promise.resolve(JSON.stringify({ success: false, error: '未知工具：' + name }));
     } catch (e) { return Promise.resolve(JSON.stringify({ success: false, error: String(e && e.message || e) })); }
   }
@@ -1325,8 +1383,13 @@
     '.aa-tline-detail .aa-shot{display:block;max-width:100%;max-height:220px;object-fit:contain;margin:6px 0 2px;border-radius:8px;border:1px solid rgba(0,0,0,.08);background:#fff;}' +
     '.aa-tomb{color:#9aa0a6;font-style:italic;}.aa-tomb .aa-ti{color:#e0703a;font-style:normal;font-weight:600;}' +
     '.aa-sumcard{background:linear-gradient(135deg,rgba(var(--aa-c1-rgb),.08),rgba(var(--aa-c2-rgb),.08));border:1px dashed rgba(var(--aa-c1-rgb),.4);border-radius:10px;padding:8px 10px;font-size:12px;}' +
-    '.aa-sumcard .aa-sumhead{font-weight:600;color:var(--aa-c2-dark);font-size:12px;margin-bottom:4px;}' +
+    '.aa-sumcard .aa-sumhead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;color:var(--aa-c2-dark);font-size:12px;margin-bottom:4px;}' +
     '.aa-sumcard .aa-sumtext{color:var(--aa-muted,#6b7280);font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto;overscroll-behavior:contain;}' +
+    '.aa-summore{border:0;background:transparent;color:var(--aa-c1);font-size:12px;font-weight:600;cursor:pointer;padding:2px 4px;font-family:inherit;flex:none;}' +
+    '.aa-sumarchive{display:none;margin-top:8px;padding-top:8px;border-top:1px solid rgba(var(--aa-c1-rgb),.22);max-height:320px;overflow:auto;overscroll-behavior:contain;}' +
+    '.aa-sumarchive.open{display:block;}' +
+    '.aa-arow{font-size:12px;line-height:1.6;padding:6px 0;border-bottom:1px solid rgba(0,0,0,.05);white-space:pre-wrap;word-break:break-word;color:#374151;}' +
+    '.aa-arow b{display:block;color:var(--aa-c1);font-weight:600;font-size:11px;margin-bottom:2px;}' +
     '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
     '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
     /* 底部输入框：模仿 aichat 一体化圆角卡片（细边框 + 上方输入 + 下方圆形工具行） */
@@ -1896,6 +1959,7 @@
       return thinkHtml + bodyHtml + fcardHtml + typing;
     }
     // 已定稿的历史组 HTML 缓存：上下文长时避免每次全量渲染都重复做 Markdown / JSON 解析
+    var _openThinkIds = {}, _openLineIds = {}, _openArcIds = {};
     function groupSig(g) {
       var s = _renderEpoch + '|' + g.type + '|';
       if (g.type === 'asst') {
@@ -1909,10 +1973,32 @@
         }
       } else if (g.m) {
         s += (g.m.content ? g.m.content.length + ':' + g.m.content.slice(0, 32) : '') + '~' + (g.m.text ? g.m.text.length : 0) + '~' + (g.m.images ? g.m.images.length : 0);
+        if (g.m.archiveId) s += '~arc:' + g.m.archiveId + ':' + (_openArcIds[g.m.archiveId] ? 1 : 0);
       }
       return s;
     }
-    var _openThinkIds = {}, _openLineIds = {};
+    function renderArchiveHtml(conv, sm) {
+      var arc = null;
+      if (sm && sm.archiveId && conv && conv.archive) {
+        for (var i = 0; i < conv.archive.length; i++) if (conv.archive[i].id === sm.archiveId) { arc = conv.archive[i]; break; }
+      }
+      var rows = '', toggle = '';
+      if (arc && arc.messages && arc.messages.length) {
+        rows = arc.messages.map(function (am) {
+          var who = am.role === 'user' ? '用户' : am.role === 'tool' ? ('工具·' + toolLabelOf(am.name)) : am.role === 'summary' ? '早期摘要' : '助手';
+          var txt = Array.isArray(am.content)
+            ? am.content.map(function (p) { return (p && p.type === 'text') ? p.text : (p && p.type === 'image_url' ? '[图片]' : ''); }).join('\n')
+            : String(am.content || am.text || '');
+          if (!txt.trim()) return '';
+          return '<div class="aa-arow"><b>' + esc(who) + '</b>' + esc(txt.slice(0, 6000)) + '</div>';
+        }).join('');
+        var open = !!_openArcIds[sm.archiveId];
+        toggle = '<button type="button" class="aa-summore" data-arc-toggle>' + (open ? '收起原文' : '查看原文') + '</button>';
+      }
+      return '<div class="aa-sumhead"><span>上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</span>' + toggle + '</div>' +
+        '<div class="aa-sumtext">' + esc(sm.text || '') + '</div>' +
+        (rows ? '<div class="aa-sumarchive' + (_openArcIds[sm.archiveId] ? ' open' : '') + '">' + rows + '</div>' : '');
+    }
     function renderGroupHtml(g, conv, shotMap, cacheable) {
       var anchor = g.type === 'asst' ? g.parts[0] : g.m;
       var sig = cacheable && anchor ? groupSig(g) : '';
@@ -1925,8 +2011,8 @@
         inner = '<div class="aa-msg user"' + attr + '><div class="aa-bubble">' + uimgs + esc(g.m.content) + '</div></div>';
       }
       else if (g.type === 'summary') {
-        var sm = g.m;
-        inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble"><div class="aa-sumcard"><div class="aa-sumhead">上下文压缩摘要 · 已压缩 ' + (sm.count || '?') + ' 条旧消息</div><div class="aa-sumtext">' + esc(sm.text || '') + '</div></div></div></div>';
+        inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble"><div class="aa-sumcard"' +
+          (g.m.archiveId ? ' data-arc-id="' + esc(g.m.archiveId) + '"' : '') + '>' + renderArchiveHtml(conv, g.m) + '</div></div></div>';
       } else inner = '<div class="aa-msg assistant"' + attr + '><div class="aa-bubble">' + renderAssistantBody(g, conv, shotMap) + '</div></div>';
       if (sig && anchor) { anchor._gsig = sig; anchor._ghtml = inner; }
       return { sig: sig, html: inner };
@@ -2004,8 +2090,21 @@
       }
     }
 
-    // 思考轨迹展开 / 单行详情展开（事件委托）
+    // 思考轨迹展开 / 单行详情展开 / 压缩原文展开（事件委托）
     msgs.addEventListener('click', function (e) {
+      var ab = e.target.closest('[data-arc-toggle]');
+      if (ab) {
+        var card = ab.closest('.aa-sumcard');
+        var box = card && card.querySelector('.aa-sumarchive');
+        // 从摘要卡文本无法直接拿 archiveId，改为按卡片在消息列表中的序号定位当前会话的 summary 消息
+        if (box && card && card.getAttribute('data-arc-id')) {
+          var aid = card.getAttribute('data-arc-id');
+          _openArcIds[aid] = !_openArcIds[aid];
+          ab.textContent = _openArcIds[aid] ? '收起原文' : '查看原文';
+          box.classList.toggle('open', _openArcIds[aid]);
+        }
+        return;
+      }
       var th = e.target.closest('[data-think-toggle]');
       if (th) {
         var box = th.parentNode, bid = box.getAttribute('data-think-id');
@@ -2080,12 +2179,13 @@
                  '需要跨页面总结时，回顾历史中每一次 read_page 结果，不要遗漏任何一页，也不要把旧页内容误当成新页。' +
                  '关于工具失败：调用失败有可能是正常现象（例如站点拦截跨域请求、元素不存在、页面无此功能、网络受限等），此时直接用自然语言如实告诉用户即可，不必反复用相同或其他方法调用工具重试，也不要为此消耗额外轮次。' +
                  (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
+                 (cfg.autoCompact !== false && conv.archive && conv.archive.length ? '较早的对话已压缩为摘要，但原文仍完整保留；若摘要缺少某项原始细节，可调用 recall_archive 工具按关键词召回原文。' : '') +
                  '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title
       }];
       conv.messages.forEach(function (m) {
         if (m.role === 'summary') {
           // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
-          out.push({ role: 'system', content: '【此前对话的压缩摘要（原始消息已压缩）】\n' + (m.text || '') });
+          out.push({ role: 'system', content: '【此前对话的压缩摘要（原文已归档，可召回）】\n' + (m.text || '') });
         }
         else if (m.role === 'user') {
           // 用户附图：多模态 content 数组发给模型（图片仅在内存，不落盘）
@@ -2181,7 +2281,7 @@
       if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
       var olds = conv.messages.slice(0, cut);
       var oldTk = olds.reduce(function (s, m) { return s + estimMsgTk(m); }, 0);
-      if (oldTk < ctxParams(cfg).compactAt * 0.6) return Promise.resolve(false); // 可压缩量太小，不值得
+      if (oldTk < 2000) return Promise.resolve(false); // 可压缩量太小，不值得
 
       var lines = olds.map(function (m) {
         if (m.role === 'user') return '[用户] ' + (m.content || '');
@@ -2203,9 +2303,14 @@
         { role: 'user', content: '对话历史：\n' + lines }
       ], cfg).then(function (sum) {
         if (!sum || !sum.trim()) throw new Error('空摘要');
-        conv.messages = [{ role: 'summary', text: sum.trim(), ts: Date.now(), count: olds.length }].concat(conv.messages.slice(cut));
+        // 原文归档到会话级账本（不进 API 上下文 / token 估算）：页面可展开查看，AI 可凭 recall_archive 召回
+        var arcId = 'arc-' + Math.random().toString(36).slice(2, 8);
+        if (!conv.archive) conv.archive = [];
+        conv.archive.push({ id: arcId, count: olds.length, ts: Date.now(), messages: olds });
+        if (conv.archive.length > 20) conv.archive = conv.archive.slice(-20);
+        conv.messages = [{ role: 'summary', text: sum.trim(), ts: Date.now(), count: olds.length, archiveId: arcId }].concat(conv.messages.slice(cut));
         persist(); renderMessages();
-        toastMsg('已压缩 ' + olds.length + ' 条旧消息');
+        toastMsg('已压缩 ' + olds.length + ' 条旧消息，原文已保留可召回');
         return true;
       });
     }
@@ -2754,6 +2859,10 @@
         toolToggles: pendingCfg.toolToggles || {},
         theme: pendingCfg.theme || 'teyvat'
       };
+      // 以压缩阈值为准规范化硬预算，并回写真实生效值，避免下次打开设置看到被钳位的旧预算
+      var cp = ctxParams(cfg);
+      cfg.ctxBudget = cp.budget;
+      cfg.compactAt = cp.compactAt;
       if (!cfg.models.length) cfg.models = [cfg.model];
       if (cfg.models.indexOf(cfg.model) === -1) cfg.models.unshift(cfg.model);
       saveConfig(cfg);
