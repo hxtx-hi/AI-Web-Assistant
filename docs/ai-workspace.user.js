@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - 文件与工作区拓展
 // @namespace    https://workbuddy.cn/ai-assistant-workspace
-// @version      1.1.5
+// @version      1.1.6
 // @description  附属脚本：为「AI 网页助手 Pro」扩展持久化工作区——AI 可创建/读写文本文档与 Office 文档（docx/xlsx/pptx）、保存与读取图片（含长截图）、在对话中展示文件卡片；用户可在工作区抽屉上传、下载、查看、删除文件（模仿 newapi 操练场工作区）
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,9 +15,9 @@
 // ==/UserScript==
 
 /*
- * 文件与工作区拓展 v1.1.5（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
+ * 文件与工作区拓展 v1.1.6（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.2）
  *
- * v1.1.5：容量上限放宽（单文件 2.5MB→50MB、文本 200KB→2MB、总量 4.5MB→200MB），\n *         解除历史 localStorage 5MB 配额遗留限制；超 4MB 跳过 localStorage 镜像写入仅用 GM 主存储。\n * v1.1.4：DOCX 支持富文本（颜色/字号/加粗/下划线/斜体/字体/高亮）与按内容分配表格列宽；去掉 Office 预览废话。
+ * v1.1.6：修复上传的真实 Office 文件（docx/xlsx/pptx，deflate 压缩）读不出文本——ooxmlToText\n *         补上同步 raw DEFLATE 解压，并修正 ZIP local header 压缩大小偏移（18 而非 22）；幻灯片按页码排序。\n * v1.1.5：容量上限放宽（单文件 2.5MB→50MB、文本 200KB→2MB、总量 4.5MB→200MB），\n *         解除历史 localStorage 5MB 配额遗留限制；超 4MB 跳过 localStorage 镜像写入仅用 GM 主存储。\n * v1.1.4：DOCX 支持富文本（颜色/字号/加粗/下划线/斜体/字体/高亮）与按内容分配表格列宽；去掉 Office 预览废话。
  * v1.1.3：文件弹窗固定尺寸对齐设置页，文件行名称/详情分行避免挤压。
  * v1.1.2：界面统一 aichat 风格（白底细线、精简文案），保留原有图标与主题色。
  *
@@ -711,6 +711,93 @@
       { name: 'ppt/theme/theme1.xml', data: enc.encode(PPTX_THEME) }
     ].concat(slideFiles));
   }
+  /* 精简 raw DEFLATE（RFC 1951）解压：真实 Office 文件（Word/Excel/PPT）的 ZIP 条目几乎都是
+     method=8 压缩存储，早期只处理 method=0 导致任何外部 Office 文件都读不出文本。同步实现，
+     不依赖较新的 DecompressionStream，兼容 Via 等 Android WebView。 */
+  function inflateRaw(src) {
+    var out = [], p = 0, bitbuf = 0, bitcnt = 0;
+    function bits(n) {
+      while (bitcnt < n) {
+        if (p >= src.length) throw new Error('eof');
+        bitbuf |= src[p++] << bitcnt; bitcnt += 8;
+      }
+      var v = bitbuf & ((1 << n) - 1);
+      bitbuf >>>= n; bitcnt -= n;
+      return v;
+    }
+    function buildTree(lens) {
+      var max = 0, i;
+      for (i = 0; i < lens.length; i++) if (lens[i] > max) max = lens[i];
+      var cnt = new Array(max + 1), next = new Array(max + 1), code = 0, map = {};
+      for (i = 0; i <= max; i++) cnt[i] = 0;
+      for (i = 0; i < lens.length; i++) if (lens[i]) cnt[lens[i]]++;
+      for (i = 1; i <= max; i++) { code = (code + cnt[i - 1]) << 1; next[i] = code; }
+      for (i = 0; i < lens.length; i++) {
+        if (lens[i]) map[(1 << lens[i]) + next[lens[i]]++] = i;
+      }
+      return { map: map, max: max };
+    }
+    function decode(tree) {
+      var code = 0;
+      for (var len = 1; len <= tree.max; len++) {
+        code = (code << 1) | bits(1);
+        var s = tree.map[(1 << len) + code];
+        if (s !== undefined) return s;
+      }
+      throw new Error('bad huffman');
+    }
+    var LENBASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    var LENEXTRA = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+    var DISTBASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    var DISTEXTRA = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+    var last;
+    do {
+      last = bits(1);
+      var type = bits(2);
+      if (type === 0) {
+        bitbuf = 0; bitcnt = 0; // 丢弃不足一字节的位，对齐到字节边界
+        var len = src[p] | (src[p + 1] << 8); p += 4;
+        for (var k = 0; k < len; k++) out.push(src[p++]);
+      } else if (type === 1 || type === 2) {
+        var litTree, distTree;
+        if (type === 1) {
+          var ll = [], dl = [], i;
+          for (i = 0; i < 288; i++) ll.push(i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8);
+          for (i = 0; i < 30; i++) dl.push(5);
+          litTree = buildTree(ll); distTree = buildTree(dl);
+        } else {
+          var hlit = bits(5) + 257, hdist = bits(5) + 1, hclen = bits(4) + 4;
+          var order = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+          var cl = new Array(19), a;
+          for (a = 0; a < 19; a++) cl[a] = 0;
+          for (a = 0; a < hclen; a++) cl[order[a]] = bits(3);
+          var clTree = buildTree(cl), lens = [];
+          while (lens.length < hlit + hdist) {
+            var sym = decode(clTree);
+            if (sym < 16) lens.push(sym);
+            else if (sym === 16) { var r = bits(2) + 3, v = lens[lens.length - 1]; while (r--) lens.push(v); }
+            else if (sym === 17) { var r = bits(3) + 3; while (r--) lens.push(0); }
+            else { var r = bits(7) + 11; while (r--) lens.push(0); }
+          }
+          litTree = buildTree(lens.slice(0, hlit));
+          distTree = buildTree(lens.slice(hlit));
+        }
+        while (true) {
+          var s = decode(litTree);
+          if (s < 256) out.push(s);
+          else if (s === 256) break;
+          else {
+            var li = s - 257;
+            var length = LENBASE[li] + bits(LENEXTRA[li]);
+            var ds = decode(distTree);
+            var dist = DISTBASE[ds] + bits(DISTEXTRA[ds]);
+            for (var m = 0; m < length; m++) out.push(out[out.length - dist]);
+          }
+        }
+      } else throw new Error('bad block type');
+    } while (!last);
+    return new Uint8Array(out);
+  }
   function ooxmlToText(dataUrl) {
     function unesc(s) {
       var t = document.createElement('textarea'); t.innerHTML = s; return t.value;
@@ -730,19 +817,23 @@
       while (pos + 30 < u8.length) {
         if (dv.getUint32(pos, true) !== 0x04034b50) break;
         var method = dv.getUint16(pos + 8, true);
-        var csize = dv.getUint32(pos + 22, true);
+        var csize = dv.getUint32(pos + 18, true); // local header: compressed size 在偏移 18（22 是未压缩大小，deflate 包两者不等）
         var nlen = dv.getUint16(pos + 26, true), elen = dv.getUint16(pos + 28, true);
         var name = td.decode(u8.subarray(pos + 30, pos + 30 + nlen));
         var dstart = pos + 30 + nlen + elen;
-        if (method === 0) {
-          var xml = td.decode(u8.subarray(dstart, dstart + csize));
-          if (/word\/document\.xml$/.test(name)) parts.push(extract(xml, 'w:p', /<w:t[^>]*>[^<]*<\/w:t>/g));
-          else if (/ppt\/slides\/slide\d+\.xml$/.test(name)) parts.push(extract(xml, 'a:p', /<a:t[^>]*>[^<]*<\/a:t>/g));
-          else if (/xl\/worksheets\/sheet\d+\.xml$/.test(name)) parts.push(extract(xml, 'row', /<t[^>]*>[^<]*<\/t>/g));
+        if (method === 0 || method === 8) {
+          var raw = u8.subarray(dstart, dstart + csize);
+          var xml = td.decode(method === 8 ? inflateRaw(raw) : raw);
+          var ord = 0, txt = '', mm;
+          if (/word\/document\.xml$/.test(name)) { ord = 0; txt = extract(xml, 'w:p', /<w:t[^>]*>[^<]*<\/w:t>/g); }
+          else if ((mm = name.match(/ppt\/slides\/slide(\d+)\.xml$/))) { ord = 1000 + (+mm[1]); txt = extract(xml, 'a:p', /<a:t[^>]*>[^<]*<\/a:t>/g); }
+          else if ((mm = name.match(/xl\/worksheets\/sheet(\d+)\.xml$/))) { ord = 2000 + (+mm[1]); txt = extract(xml, 'row', /<t[^>]*>[^<]*<\/t>/g); }
+          if (txt) parts.push({ ord: ord, txt: txt });
         }
         pos = dstart + csize;
       }
-      return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+      parts.sort(function (a, b) { return a.ord - b.ord; });
+      return parts.map(function (x) { return x.txt; }).join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
     } catch (e) { return '（OOXML 文本抽取失败，请下载后用 Office 打开）'; }
   }
 
