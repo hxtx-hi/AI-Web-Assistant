@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.5
+// @version      2.6.6
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -1333,16 +1333,13 @@
     '.aa-composer{border:1px solid rgba(0,0,0,.1);border-radius:20px;background:#fff;padding:10px 10px 8px;display:flex;flex-direction:column;gap:6px;box-shadow:0 2px 10px rgba(15,23,42,.04);}' +
     '#aa-input{width:100%;resize:none;border:0;outline:none;background:transparent;padding:4px 6px;font-size:15px;line-height:1.5;max-height:110px;min-height:38px;font-family:inherit;color:#0f1115;}' +
     '#aa-input::placeholder{color:#9ca3af;}' +
-    '.aa-combar{display:flex;align-items:center;justify-content:space-between;gap:6px;}' +
-    '.aa-comleft,.aa-comright{display:flex;align-items:center;gap:6px;min-width:0;}' +
-    '.aa-circ{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:#61666b;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0;font-family:inherit;}' +
-    '.aa-circ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
-    '.aa-circ:active{background:rgba(var(--aa-c1-rgb),.1);}' +
-    '.aa-sel{border:0;border-radius:8px;padding:5px 8px;font-size:12px;background:#f1f3f5;color:#374151;max-width:46%;font-family:inherit;}' +
-    '.aa-toggle{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:#61666b;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;font-family:inherit;}' +
-    '.aa-toggle .aa-tlabel{display:none;}' +
+    '.aa-combar{display:flex;align-items:flex-end;justify-content:space-between;gap:6px;}' +
+    '.aa-comleft{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1;min-width:0;}' +
+    '.aa-comright{display:flex;align-items:center;gap:6px;flex:none;}' +
+    '.aa-pill,.aa-toggle{height:30px;border:1px solid rgba(0,0,0,.1);border-radius:999px;background:#fff;color:#61666b;display:inline-flex;align-items:center;gap:5px;padding:0 10px;font-size:12px;cursor:pointer;flex:none;font-family:inherit;white-space:nowrap;}' +
+    '.aa-pill svg,.aa-toggle svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}' +
     '.aa-toggle.on{color:var(--aa-c1);border-color:rgba(var(--aa-c1-rgb),.4);background:rgba(var(--aa-c1-rgb),.08);}' +
-    '.aa-dot{width:8px;height:8px;border-radius:50%;background:#cbd5e1;}.aa-toggle.on .aa-dot{background:var(--aa-c1);}' +
+    '.aa-sel{border:0;border-radius:8px;padding:5px 8px;font-size:12px;background:#f1f3f5;color:#374151;max-width:46%;font-family:inherit;}' +
     '#aa-send{width:32px;height:32px;flex:none;border:0;border-radius:50%;background:rgba(var(--aa-c1-rgb),.18);color:var(--aa-c1);display:flex;align-items:center;justify-content:center;cursor:pointer;}' +
     '#aa-send:disabled{opacity:.45;}#aa-send svg{width:17px;height:17px;fill:currentColor;}' +
     '#aa-drawer{position:absolute;inset:0;z-index:5;display:flex;transform:translateX(-100%);transition:transform .32s cubic-bezier(.34,1.3,.5,1);}' +
@@ -1384,10 +1381,11 @@
     '#aa-msgs,#aa-convlist,.aa-set,.aa-tline-detail,.aa-bubble pre,.aa-bubble .katex-display{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}' +
     /* 自定义模型下拉菜单（模仿 aichat 胶囊按钮，替代原生 select） */
     '.aa-modelbox{position:relative;display:inline-flex;max-width:60%;}' +
-    '.aa-modelbtn{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);border-radius:50%;background:#fff;color:var(--aa-c1);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;font-family:inherit;}' +
-    '.aa-modelbtn .aa-mico{flex:none;width:17px;height:17px;display:flex;align-items:center;justify-content:center;}' +
-    '.aa-modelbtn .aa-mico svg{width:17px;height:17px;}' +
-    '.aa-modelbtn .aa-mname,.aa-modelbtn .aa-mcaret{display:none;}' +
+    '.aa-modelbtn{height:30px;border:1px solid rgba(0,0,0,.1);border-radius:999px;background:#fff;color:var(--aa-c1);display:inline-flex;align-items:center;gap:5px;padding:0 10px;cursor:pointer;font-family:inherit;font-size:12px;max-width:190px;}' +
+    '.aa-modelbtn .aa-mico{flex:none;width:14px;height:14px;display:flex;align-items:center;justify-content:center;}' +
+    '.aa-modelbtn .aa-mico svg{width:14px;height:14px;}' +
+    '.aa-modelbtn .aa-mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-modelbtn .aa-mcaret{display:none;}' +
     '.aa-modelbtn .aa-mcaret{font-size:10px;color:var(--aa-c1);transition:transform .2s;flex:none;}.aa-btnline button,.aa-switch,.aa-new,#aa-send,.aa-ib,.aa-modelbtn{transition:transform .18s cubic-bezier(.34,1.5,.55,1),background .2s,box-shadow .2s;}.aa-btnline button:active,.aa-switch:active,.aa-new:active,.aa-ib:active,.aa-modelbtn:active{transform:scale(.92);}' +
     '.aa-modelbox.open .aa-mcaret{transform:rotate(180deg);}' +
     '.aa-modelmenu{position:absolute;left:0;bottom:calc(100% + 6px);opacity:0;visibility:hidden;transform:translateY(8px) scale(.96);transform-origin:bottom left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;min-width:190px;max-width:78vw;max-height:260px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:14px;padding:5px;z-index:40;}' +
@@ -1405,8 +1403,7 @@
     '.aa-ddbtn:focus{outline:none;border-color:var(--aa-c1);}' +
     '.aa-ddbtn .aa-ddcaret{font-size:10px;color:#9ca3af;transition:transform .2s;flex:none;}' +
     '.aa-dd.open .aa-ddcaret{transform:rotate(180deg);}' +
-    '.aa-ddbtn-sm{width:32px;height:32px;border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:50%;padding:0;font-size:11px;color:#61666b;min-width:0;gap:0;justify-content:center;}' +
-    '.aa-ddbtn-sm .aa-ddcaret{display:none;}' +
+    '.aa-ddbtn-sm{height:30px;border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:999px;padding:0 10px;font-size:12px;color:#61666b;min-width:0;gap:5px;}' +
     '.aa-field .aa-dd{width:100%;display:flex;}.aa-field .aa-ddbtn{flex:1;width:100%;}' +
     '.aa-ddmenu{position:absolute;left:0;top:calc(100% + 6px);min-width:100%;max-height:240px;overflow-y:auto;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 10px 32px rgba(15,23,42,.18);border-radius:12px;padding:5px;z-index:50;opacity:0;visibility:hidden;transform:translateY(-6px);transform-origin:top left;transition:transform .28s cubic-bezier(.34,1.3,.5,1),opacity .2s ease,visibility .28s;}' +
     '.aa-dd.open .aa-ddmenu{opacity:1;visibility:visible;transform:none;}' +
@@ -1458,6 +1455,8 @@
   var ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
   var ICON_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 3 3 4-4 4 4"/></svg>';
   var ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  var ICON_THINK = '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>';
+  var ICON_WEB = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>';
 
   /* ============ 构建 UI ============ */
   function buildUI() {
@@ -1488,8 +1487,8 @@
                     '</button>' +
                     '<div class="aa-modelmenu" id="aa-modelmenu"></div>' +
                   '</div>' +
-                  '<span class="aa-toggle on" id="aa-think" title="深度思考"><span class="aa-dot"></span><span class="aa-tlabel">思考</span></span>' +
-                  '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页"><span class="aa-dot"></span><span class="aa-tlabel">读网页</span></span>' +
+                  '<span class="aa-toggle on" id="aa-think" title="深度思考">' + ICON_THINK + '<span class="aa-tlabel">思考</span></span>' +
+                  '<span class="aa-toggle" id="aa-autoread" title="提问前与换页续接后自动读取当前网页">' + ICON_WEB + '<span class="aa-tlabel">读取网页</span></span>' +
                   '<span id="aa-depthbox"></span>' +
                 '</div>' +
                 '<div class="aa-comright">' +
