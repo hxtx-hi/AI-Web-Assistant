@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.8
+// @version      2.6.9
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,7 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
  * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
@@ -784,7 +785,10 @@
      AI 助手自身 UI 不通过隐藏原页面实现，而是直接从克隆 DOM 移除 #aa-wrap，避免动画未结束/样式被清导致面板混入。 */
   function captureLongScreenshot() {
     return new Promise(function (resolve) {
+      // 分屏/全屏布局类会收窄 html 宽度，截图计算的同步区间内临时移除再恢复，避免截成窄栏
+      var _shotCls = document.documentElement.className;
       try {
+        document.documentElement.classList.remove('aa-split', 'aa-lock');
         var w = Math.max(document.documentElement.scrollWidth || 0, document.body ? document.body.scrollWidth : 0, W.innerWidth || 390);
         var h = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, W.innerHeight || 844);
         h = Math.min(h, 24000); // 防止超长页面撑爆内存
@@ -827,6 +831,7 @@
         }
         var loadPromise = tasks.length ? Promise.all(tasks) : Promise.resolve();
         var clone = document.documentElement.cloneNode(true);
+        document.documentElement.className = _shotCls; // 恢复分屏/全屏布局类（同步区间结束）
         // 同步遍历原 DOM 与克隆树：position:fixed / sticky 的元素（吸顶栏、悬浮球、全屏玻璃
         // 背景装饰层）在长截图拼接场景下会错位、重复渲染或混入画面，一律从克隆中移除，
         // 正文流式内容不受影响。必须在删除 script 等节点之前做（保证两棵树 children 一一对应）。
@@ -944,7 +949,10 @@
           setTimeout(function () { if (img.src) { img.onload = img.onerror = null; resolve(JSON.stringify({ success: false, error: '截图超时' })); } }, 35000);
           img.src = svgUrl;
         });
-      } catch (e) { resolve(JSON.stringify({ success: false, error: '截图失败：' + (e && e.message || e) })); }
+      } catch (e) {
+        try { document.documentElement.className = _shotCls; } catch (e3) {}
+        resolve(JSON.stringify({ success: false, error: '截图失败：' + (e && e.message || e) }));
+      }
     });
   }
 
@@ -1335,6 +1343,10 @@
     '#aa-panel.hidden{transform:scale(.85) translateY(24px);opacity:0;pointer-events:none;visibility:hidden;' +
       'transition:transform .34s cubic-bezier(.34,1.3,.5,1),opacity .26s ease,visibility 0s linear .27s;}' +
     '@media (max-width:600px){#aa-panel{position:fixed;inset:0;right:0;bottom:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;border:0;transform-origin:center;}#aa-panel.hidden{transform:translateY(100%);}}' +
+    /* 桌面端分屏：左侧原网页、右侧竖屏窄栏显示 AI 面板；关闭后移除 aa-split 完全恢复 */
+    'html.aa-split{--aa-split-w:min(420px,calc(100vw - 360px));width:calc(100% - var(--aa-split-w))!important;}' +
+    'html.aa-split #aa-panel{position:fixed;top:0;right:0;bottom:0;left:auto;width:var(--aa-split-w);height:100%;max-width:none;max-height:none;border-radius:0;border:0;border-left:1px solid rgba(0,0,0,.08);box-shadow:-4px 0 24px rgba(15,23,42,.08);transform-origin:right center;}' +
+    'html.aa-split #aa-panel.hidden{transform:translateX(100%);opacity:0;}' +
     '#aa-head{height:50px;min-height:50px;display:flex;align-items:center;gap:4px;padding:0 14px;background:#fff;border-bottom:1px solid rgba(0,0,0,.06);color:#0f1115;}' +
     '#aa-head .aa-title{font-size:15px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
     '#aa-ctx{font-size:11px;color:#9ca3af;white-space:nowrap;flex-shrink:0;}' +
@@ -1757,16 +1769,65 @@
     }
     window.addEventListener('resize', fitCombar);
 
+    /* 竖屏布局模式（≤600px，面板全屏）：临时禁用双指缩放；关闭后恢复原网页状态 */
+    var _vpMeta = null, _vpOrig = null, _vpCreated = false, _vpLocked = false;
+    function lockViewportZoom() {
+      if (_vpLocked) return;
+      _vpMeta = document.querySelector('meta[name="viewport"]');
+      if (_vpMeta) { _vpOrig = _vpMeta.getAttribute('content'); _vpCreated = false; }
+      else {
+        _vpMeta = document.createElement('meta'); _vpMeta.setAttribute('name', 'viewport');
+        (document.head || document.documentElement).appendChild(_vpMeta);
+        _vpOrig = null; _vpCreated = true;
+      }
+      var base = (_vpOrig || 'width=device-width,initial-scale=1')
+        .replace(/[;,]?\s*(user-scalable|maximum-scale|minimum-scale)\s*=\s*[^,;]*/gi, '')
+        .replace(/,+/g, ',').replace(/^,+|,+$/g, '');
+      _vpMeta.setAttribute('content', (base ? base + ',' : '') + 'user-scalable=no,maximum-scale=1,minimum-scale=1');
+      _vpLocked = true;
+      document.addEventListener('gesturestart', preventPinch, false);
+    }
+    function preventPinch(e) { if (e && e.preventDefault) e.preventDefault(); }
+    function unlockViewportZoom() {
+      if (!_vpLocked) return;
+      document.removeEventListener('gesturestart', preventPinch, false);
+      if (_vpMeta) {
+        if (_vpCreated) { if (_vpMeta.parentNode) _vpMeta.parentNode.removeChild(_vpMeta); }
+        else if (_vpOrig !== null) _vpMeta.setAttribute('content', _vpOrig);
+      }
+      _vpMeta = null; _vpOrig = null; _vpCreated = false; _vpLocked = false;
+    }
+    function isPortraitLayout() { return window.innerWidth <= 600; }
+    function applyLayoutMode() {
+      var portrait = isPortraitLayout();
+      document.documentElement.classList.toggle('aa-split', !portrait);
+      document.documentElement.classList.toggle('aa-lock', portrait);
+      document.body.classList.toggle('aa-lock', portrait);
+      if (portrait) lockViewportZoom(); else unlockViewportZoom();
+    }
+    function restoreLayoutMode() {
+      document.documentElement.classList.remove('aa-split', 'aa-lock');
+      document.body.classList.remove('aa-lock');
+      unlockViewportZoom();
+    }
+
     function openPanel() {
       panel.classList.remove('hidden'); fab.classList.add('hidden');
-      document.documentElement.classList.add('aa-lock'); document.body.classList.add('aa-lock');
+      applyLayoutMode();
       renderMessages(); renderConvList(); refreshControls(); applyTheme(); fitCombar();
     }
     function closePanel() {
       panel.classList.add('hidden'); fab.classList.remove('hidden');
-      document.documentElement.classList.remove('aa-lock'); document.body.classList.remove('aa-lock');
+      restoreLayoutMode();
       closeModelMenu();
     }
+    // 窗口尺寸/横竖屏变化时，若面板处于展开态则同步切换竖屏全屏 / 桌面分屏
+    var _lastPortrait = isPortraitLayout();
+    window.addEventListener('resize', function () {
+      var p = isPortraitLayout();
+      if (p !== _lastPortrait) { _lastPortrait = p; if (!panel.classList.contains('hidden')) applyLayoutMode(); }
+    });
+    window.addEventListener('pagehide', unlockViewportZoom);
 
     // 点击球体展开（拖拽时不触发，对齐原项目 hasMoved 判断）
     fab.addEventListener('click', function (e) {
