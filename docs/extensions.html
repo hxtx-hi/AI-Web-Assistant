@@ -284,6 +284,27 @@ footer .links{margin-bottom:8px}
   </div>
 </div>
 
+
+<div class="ext-card glass">
+  <div class="ext-icon" style="background:linear-gradient(135deg,#06b6d4,#6366f1)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/></svg>
+  </div>
+  <div class="ext-body">
+    <h3>AI 写脚本拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.0</span></h3>
+    <p>让 AI 直接为你编写 JavaScript 脚本：创建、编辑、删除、开关、执行一条龙。脚本在油猴壳内运行，可捕获 console 日志、返回值与报错，也能调用 GM_* / AIAssistant / AIWorkspace 等能力；开启后页面加载自动执行。写好的脚本可下载为 .js，或生成带完整 UserScript 头的 .user.js 安装为独立脚本，你也可以在面板「脚本」抽屉里管理、运行与导出。</p>
+    <div class="ext-tags">
+      <span class="ext-tag">创建 / 编辑 / 删除脚本</span>
+      <span class="ext-tag">开关与自动执行</span>
+      <span class="ext-tag">壳套运行 + 日志捕获</span>
+      <span class="ext-tag">下载 .js / 安装 .user.js</span>
+    </div>
+    <div class="ext-btns">
+      <a class="ext-btn ext-btn-install" href="https://hxtx-hi.github.io/AI-Web-Assistant/ai-script-studio.user.js"><svg width="16" height="16" viewBox="0 0 16 16" fill="#fff"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 立即安装</a>
+      <a class="ext-btn ext-btn-src" href="https://github.com/hxtx-hi/AI-Web-Assistant/blob/main/ai-script-studio.user.js" target="_blank"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 查看源码</a>
+    </div>
+  </div>
+</div>
+
 <div class="ext-more glass">
   <span class="icon">🧩</span>
   更多拓展开发中，敬请期待……
@@ -305,6 +326,22 @@ footer .links{margin-bottom:8px}
   </ul>
   <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
     工作区存于脚本管理器持久化存储（命名空间 <code>aiwebassist_ws_</code>），仅存本地不上传；单文件 ≤ 2.5MB、总量 ≤ 4.5MB 自动预警，截图不入主对话历史，不会撑爆存储。装好后打开主脚本 <code>设置 → 工具</code>，可看到 16 个工具开关（8 内置 + 8 工作区），可逐项关闭。
+  </p>
+</div>
+
+
+<div class="detail glass">
+  <h3>AI 写脚本拓展 · AI 工具一览</h3>
+  <ul>
+    <li><strong>创建脚本 / 编辑脚本 / 删除脚本</strong> — 在脚本库里新建、修改源码与属性、删除 JS 脚本，编辑前可用「读脚本」查看当前代码</li>
+    <li><strong>开关脚本</strong> — 开启后页面加载时自动在壳内执行，也允许手动执行；关闭则两者都禁止</li>
+    <li><strong>执行脚本</strong> — 在当前页面油猴脚本的壳内运行，注入 GM_* / AIAssistant / AIWorkspace 等 API，捕获 console 日志、返回值、报错与耗时，支持 async 脚本</li>
+    <li><strong>列脚本 / 读脚本</strong> — 列出脚本库全部脚本及开启状态，读取指定脚本源码</li>
+    <li><strong>导出脚本</strong> — 下载为纯 .js，或生成带完整 <code>// ==UserScript==</code> 头的 .user.js，在 Via / 脚本管理器中打开即可安装为独立脚本；装了工作区拓展时还会在对话末尾显示文件卡片</li>
+    <li><strong>用户端抽屉</strong> — 面板头部「&lt;/&gt;」按钮打开：脚本列表（开关 / 大小 / 时间 / 上次执行）、新建、编辑、运行（显示输出）、下载 .js、安装 .user.js、删除</li>
+  </ul>
+  <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
+    脚本库存于脚本管理器持久化存储（命名空间 <code>aiwebassist_sc_scripts</code>），仅存本地不上传；单脚本 ≤ 512KB、脚本库总量 ≤ 8MB。脚本在当前页面上下文执行，请只运行你信任的代码。
   </p>
 </div>
 
