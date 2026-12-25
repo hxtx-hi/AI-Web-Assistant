@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AI 网页助手 - AI 写脚本拓展
 // @namespace    https://workbuddy.cn/ai-assistant-script-studio
-// @version      1.0.0
-// @description  附属脚本：为「AI 网页助手 Pro」增加脚本编写能力——AI 可创建 / 编辑 / 删除 / 开关 / 执行 JS 脚本（在壳内运行并捕获日志与结果），也可把脚本下载为 .js 或生成带 UserScript 头的 .user.js 安装为独立脚本；用户可在面板「脚本」抽屉里管理、运行、导出脚本
+// @version      1.1.0
+// @description  附属脚本：为「AI 网页助手 Pro」增加脚本编写能力——AI 可读取当前网页 HTML 与 CSS、创建 / 编辑 / 删除 / 开关 / 执行 JS 脚本（在壳内运行并捕获日志与结果），也可把脚本下载为 .js 或生成带 UserScript 头的 .user.js 安装为独立脚本；用户可在面板「脚本」抽屉里管理、运行、导出脚本
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
@@ -21,9 +21,10 @@
 // ==/UserScript==
 
 /*
- * AI 写脚本拓展 v1.0.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
+ * AI 写脚本拓展 v1.1.0（附属脚本，需配合 AI 网页助手 Pro ≥ 2.6.1）
  *
- * 通过主脚本开放的 window.AIAssistant.registerTool(def, exec, meta) 注入 8 个工具：
+ * 通过主脚本开放的 window.AIAssistant.registerTool(def, exec, meta) 注入 10 个工具：
+ *   sc_read_html / sc_read_css（读取当前网页 HTML 源码与 CSS 样式，便于写精准选择器与脚本）
  *   sc_create_script / sc_edit_script / sc_delete_script / sc_toggle_script /
  *   sc_run_script / sc_list_scripts / sc_read_script / sc_export_script
  *
@@ -168,6 +169,8 @@
       save: function (n, c, o) { return execCreate(Object.assign({ name: n, code: c }, o || {})); },
       remove: function (n) { return execDelete({ name: n }); },
       download: function (n, t) { return downloadText(n, t); },
+      readHTML: function (selector, maxChars) { return execReadHtml({ selector: selector, maxChars: maxChars }); },
+      readCSS: function (selector, maxChars) { return execReadCss({ selector: selector, maxChars: maxChars }); },
       cfg: (W.AIAssistant && W.AIAssistant.getState) ? W.AIAssistant.getState().config : {}
     };
     var paramNames = [
@@ -333,7 +336,284 @@
     };
   }
 
+  /* ============ 读取当前网页 HTML / CSS（辅助写脚本） ============ */
+  var DEFAULT_CSS_PROPS = [
+    'display', 'position', 'top', 'right', 'bottom', 'left', 'width', 'height',
+    'min-width', 'max-width', 'min-height', 'max-height',
+    'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'color', 'background-color', 'background', 'border', 'border-radius', 'box-shadow',
+    'font-family', 'font-size', 'font-weight', 'line-height', 'text-align',
+    'z-index', 'opacity', 'visibility', 'overflow', 'overflow-x', 'overflow-y',
+    'flex', 'flex-direction', 'align-items', 'justify-content', 'gap',
+    'grid-template-columns', 'transform', 'cursor', 'pointer-events', 'white-space'
+  ];
+  function clampChars(v, def) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) n = def;
+    return Math.min(Math.round(n), 60000);
+  }
+  function safeIdent(s) {
+    try { if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(s); } catch (e) {}
+    return String(s || '').replace(/[^a-zA-Z0-9_\-\u00a0-\uffff]/g, function (m) { return '\\' + m; });
+  }
+  function selectorOf(el) {
+    if (!el || el.nodeType !== 1) return '';
+    var parts = [], cur = el;
+    while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+      var seg = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift(seg + '#' + safeIdent(cur.id));
+        break;
+      }
+      var cls = (typeof cur.className === 'string' ? cur.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+      cls.forEach(function (c) { seg += '.' + safeIdent(c); });
+      var parent = cur.parentElement;
+      if (parent) {
+        var sibs = Array.prototype.filter.call(parent.children, function (s) { return s.tagName === cur.tagName; });
+        if (sibs.length > 1) seg += ':nth-of-type(' + (sibs.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(seg);
+      if (parts.length >= 4) break;
+      cur = parent;
+    }
+    return parts.join(' > ') || cur.tagName.toLowerCase();
+  }
+  function elLabel(el) {
+    var s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    var cls = (typeof el.className === 'string' ? el.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 3);
+    if (cls.length) s += '.' + cls.join('.');
+    var attrs = [];
+    for (var i = 0; i < el.attributes.length; i++) {
+      var at = el.attributes[i];
+      if (/^data-/i.test(at.name) || at.name === 'role' || at.name === 'type' || at.name === 'name') {
+        attrs.push(at.name + '=' + at.value.slice(0, 60));
+      }
+    }
+    return s + (attrs.length ? ' [' + attrs.slice(0, 4).join(' ') + ']' : '');
+  }
+  function outlineOf(node, maxDepth, maxNodes) {
+    var lines = [], count = 0;
+    function walk(el, depth) {
+      if (count >= maxNodes || depth > maxDepth) return;
+      count++;
+      lines.push(new Array(depth + 1).join('  ') + elLabel(el));
+      if (/^(SCRIPT|STYLE|SVG|NOSCRIPT|CANVAS|IFRAME)$/.test(el.tagName)) return;
+      var text = '';
+      for (var i = 0; i < el.childNodes.length; i++) {
+        var ch = el.childNodes[i];
+        if (ch.nodeType === 1) {
+          if (ch.id === 'aa-wrap') continue;
+          walk(ch, depth + 1);
+        } else if (ch.nodeType === 3 && !text) {
+          var t = ch.nodeValue.replace(/\s+/g, ' ').trim();
+          if (t) text = t.slice(0, 60);
+        }
+      }
+      if (text) lines.push(new Array(depth + 2).join('  ') + '"' + text + (text.length >= 60 ? '…' : '') + '"');
+    }
+    walk(node, 0);
+    return lines.join('\n');
+  }
+  function cleanHtmlClone(node) {
+    var clone = node.cloneNode(true);
+    if (clone.nodeType === 1 && clone.id === 'aa-wrap') return null;
+    try {
+      var wraps = clone.querySelectorAll ? clone.querySelectorAll('#aa-wrap') : [];
+      for (var i = wraps.length - 1; i >= 0; i--) wraps[i].remove();
+    } catch (e) {}
+    return clone;
+  }
+  function truncateText(text, maxChars) {
+    if (text.length <= maxChars) return { text: text, truncated: false, totalChars: text.length };
+    return {
+      text: text.slice(0, maxChars) + '\n... [已截断，完整长度 ' + text.length + ' 字符；可用 selector / maxChars 精确读取]',
+      truncated: true, totalChars: text.length
+    };
+  }
+  function execReadHtml(a) {
+    a = a || {};
+    var sel = String(a.selector || '').trim();
+    var mode = String(a.mode || 'outer').toLowerCase();
+    if (['outer', 'inner', 'outline'].indexOf(mode) < 0) mode = 'outer';
+    var maxChars = clampChars(a.maxChars, 12000);
+    var index = Math.max(0, Number(a.index) || 0);
+    var includeHead = !!a.includeHead;
+    var out = { success: true, url: location.href, title: document.title, mode: mode };
+    try {
+      var nodes, scope;
+      if (sel) {
+        try { nodes = document.querySelectorAll(sel); }
+        catch (e) { return { success: false, error: 'CSS 选择器无效：' + sel + '（' + e.message + '）' }; }
+        if (!nodes.length) return { success: false, error: '选择器未匹配到元素：' + sel, url: location.href };
+        out.selector = sel;
+        out.total = nodes.length;
+        out.index = index;
+        scope = nodes[Math.min(index, nodes.length - 1)];
+        out.selectorHint = selectorOf(scope);
+      } else {
+        scope = document.body || document.documentElement;
+        out.total = 1;
+        out.selectorHint = 'body';
+      }
+      var clone = cleanHtmlClone(scope);
+      if (!clone) return { success: false, error: '所选节点为 AI 助手自身 UI，无网页内容可读' };
+      if (mode === 'outline') {
+        var ol = truncateText(outlineOf(clone, 7, 260), maxChars);
+        out.outline = ol.text; out.truncated = ol.truncated; out.totalChars = ol.totalChars;
+      } else {
+        var html = mode === 'inner' && clone.nodeType === 1 ? clone.innerHTML : clone.outerHTML;
+        var tr = truncateText(html || '', maxChars);
+        out.html = tr.text; out.truncated = tr.truncated; out.totalChars = tr.totalChars;
+      }
+      if (includeHead && !sel) {
+        var head = document.head;
+        var headBudget = Math.min(4000, Math.max(500, maxChars - Math.min(out.totalChars, maxChars)));
+        out.head = head ? truncateText(head.outerHTML, headBudget).text : '';
+      }
+      out.note = '这是 DOM 源码（含 id/class/data-* 与内联结构），可用于写精准 CSS 选择器；若只需正文文字请用 read_page';
+      return out;
+    } catch (e) {
+      return { success: false, error: '读取 HTML 失败：' + String(e && e.message || e) };
+    }
+  }
+  function collectRules(sheet, out, prefix) {
+    var rules;
+    try { rules = sheet.cssRules || sheet.rules; } catch (e) { out.blocked++; return; }
+    if (!rules) return;
+    for (var i = 0; i < rules.length && out.list.length < out.limit; i++) {
+      var r = rules[i];
+      var txt = r.cssText || '';
+      if (!txt) continue;
+      var type = r.type;
+      // 1=STYLE_RULE, 4=MEDIA_RULE, 12=SUPPORTS_RULE, 5=FONT_FACE_RULE, 3=IMPORT_RULE
+      if (type === 4 || type === 12) {
+        var inner = { list: out.list, blocked: out.blocked, limit: out.limit };
+        var at = type === 4 ? '@media ' : '@supports ';
+        var cond = r.conditionText || (r.media && r.media.mediaText) || '';
+        try { collectRules(r, inner, prefix + at + cond + ' { '); }
+        catch (e) { out.blocked++; }
+        out.blocked = inner.blocked;
+        continue;
+      }
+      if (type === 7) continue; // KEYFRAMES_RULE：跳过动画帧，避免噪声
+      if (prefix) txt = prefix + txt + ' }';
+      if (/^\s*#aa-wrap\b/.test(txt) || /#aa-sc\b/.test(txt)) continue; // 排除 AI 助手自身样式
+      out.list.push(txt.slice(0, 1200));
+    }
+  }
+  function execReadCss(a) {
+    a = a || {};
+    var sel = String(a.selector || '').trim();
+    var mode = String(a.mode || 'both').toLowerCase();
+    if (['computed', 'rules', 'both'].indexOf(mode) < 0) mode = 'both';
+    var maxChars = clampChars(a.maxChars, 12000);
+    var maxRules = Math.min(Math.max(1, Number(a.maxRules) || 60), 200);
+    var index = Math.max(0, Number(a.index) || 0);
+    var limit = Math.min(Math.max(1, Number(a.limit) || 1), 10);
+    var props = Array.isArray(a.properties) && a.properties.length
+      ? a.properties.map(function (p) { return String(p).trim(); }).filter(Boolean)
+      : DEFAULT_CSS_PROPS;
+    var out = { success: true, url: location.href, title: document.title, mode: mode };
+    try {
+      var nodes = null;
+      if (sel) {
+        try { nodes = document.querySelectorAll(sel); }
+        catch (e) { return { success: false, error: 'CSS 选择器无效：' + sel + '（' + e.message + '）' }; }
+        out.selector = sel;
+        out.total = nodes.length;
+        if (!nodes.length) return { success: false, error: '选择器未匹配到元素：' + sel, url: location.href };
+      }
+      if (mode === 'computed' || mode === 'both') {
+        var computed = [];
+        if (nodes) {
+          for (var i = index; i < nodes.length && computed.length < limit; i++) {
+            var el = nodes[i];
+            var cs = window.getComputedStyle ? getComputedStyle(el) : null;
+            var styles = {};
+            if (cs) {
+              props.forEach(function (p) {
+                var v = cs.getPropertyValue(p);
+                if (v !== '' && v != null) styles[p] = String(v).trim();
+              });
+            }
+            computed.push({
+              index: i, selectorHint: selectorOf(el), label: elLabel(el),
+              inlineStyle: el.getAttribute('style') || '',
+              rect: { w: Math.round(el.getBoundingClientRect().width), h: Math.round(el.getBoundingClientRect().height) },
+              styles: styles
+            });
+          }
+        } else {
+          var csBody = window.getComputedStyle ? getComputedStyle(document.body || document.documentElement) : null;
+          var bodyStyles = {};
+          if (csBody) props.forEach(function (p) {
+            var v = csBody.getPropertyValue(p);
+            if (v !== '' && v != null) bodyStyles[p] = String(v).trim();
+          });
+          computed.push({ label: 'body', selectorHint: 'body', styles: bodyStyles });
+        }
+        out.computed = computed;
+      }
+      if (mode === 'rules' || mode === 'both') {
+        var acc = { list: [], blocked: 0, limit: maxRules };
+        var sheets = document.styleSheets || [];
+        // 先收集同源样式表，跨域样式表会抛 SecurityError，统计后提示
+        for (var si = 0; si < sheets.length; si++) {
+          var sh = sheets[si];
+          var ownerTxt = '';
+          try { ownerTxt = (sh.ownerNode && sh.ownerNode.textContent) || ''; } catch (e) {}
+          // 排除 AI 助手 / 脚本拓展自身注入的样式表，避免淹没网页样式
+          if (/#aa-wrap\s*\{/.test(ownerTxt) || /#aa-sc\s*\{/.test(ownerTxt)) continue;
+          collectRules(sh, acc, '');
+          if (acc.list.length >= maxRules) break;
+        }
+        out.rules = acc.list;
+        out.sheetCount = sheets.length;
+        if (acc.blocked) out.note = acc.blocked + ' 条跨域样式表规则不可读（浏览器同源限制）';
+      }
+      var serialized = JSON.stringify(out, null, 2);
+      if (serialized.length > maxChars && out.rules && out.rules.length > 1) {
+        var keep = Math.max(0, Math.floor(out.rules.length * (maxChars / serialized.length)));
+        out.rules = out.rules.slice(0, keep);
+        out.rulesTruncated = true;
+        serialized = JSON.stringify(out, null, 2);
+      }
+      if (serialized.length > maxChars) {
+        return {
+          success: true, url: location.href, title: document.title,
+          truncated: true, totalChars: serialized.length,
+          content: truncateText(serialized, Math.max(200, maxChars - 260)).text,
+          hint: '结果过长已截断，可用 properties / maxRules / selector / maxChars 缩小范围'
+        };
+      }
+      out.truncated = !!out.rulesTruncated;
+      out.totalChars = serialized.length;
+      if (out.truncated) out.hint = '规则已按长度裁剪，可用 maxRules / selector 缩小范围';
+      return out;
+    } catch (e) {
+      return { success: false, error: '读取 CSS 失败：' + String(e && e.message || e) };
+    }
+  }
+
   var SC_TOOLS = [
+    { def: def('sc_read_html', '读取当前网页的 HTML 源码与 DOM 结构（含 id / class / data-* 属性、内联结构），用于编写精准的 CSS 选择器与油猴脚本。与 read_page（读正文文字）不同，本工具返回真实 DOM 源码；默认排除 AI 助手自身面板。页面很大时建议先用 mode=outline 看结构，再用 selector 精确读取局部。',
+      { selector: { type: 'string', description: 'CSS 选择器，如 #app、.list > li、[data-id]；不填则读取整个 body' },
+        mode: { type: 'string', description: 'outer=含标签自身的完整 HTML（默认）；inner=仅子元素 HTML；outline=DOM 结构大纲（标签/属性/文本摘要，适合大页面）' },
+        index: { type: 'number', description: '选择器匹配多个元素时的序号，默认 0' },
+        maxChars: { type: 'number', description: '最多返回字符数，默认 12000，上限 60000' },
+        includeHead: { type: 'boolean', description: '不传 selector 时是否附带 <head> 源码（title/meta/link），默认 false' } }, []),
+      exec: execReadHtml, meta: { label: '读网页HTML', desc: '读取当前网页 DOM 源码与结构，辅助写 CSS 选择器' } },
+    { def: def('sc_read_css', '读取当前网页的 CSS 样式：给定 selector 时返回匹配元素的计算样式（实际生效的布局/字体/颜色/定位等）、精准选择器建议、行内 style 与尺寸；同时可枚举同源样式表规则。用于编写与页面样式匹配的油猴脚本（如注入样式、定位浮动元素）。跨域样式表受浏览器同源限制无法读取。',
+      { selector: { type: 'string', description: 'CSS 选择器；不填则返回 body 计算样式与样式表规则概览' },
+        mode: { type: 'string', description: 'computed=计算样式；rules=样式表规则；both=两者都返回（默认）' },
+        properties: { type: 'array', items: { type: 'string' }, description: '只返回指定的计算样式属性名数组，如 ["display","z-index","padding"]；不填则返回约 45 个常用属性' },
+        index: { type: 'number', description: '选择器匹配多个元素时的起始序号，默认 0' },
+        limit: { type: 'number', description: '最多返回几个元素的计算样式，默认 1，上限 10' },
+        maxRules: { type: 'number', description: '最多返回多少条样式表规则，默认 60，上限 200' },
+        maxChars: { type: 'number', description: '最多返回字符数，默认 12000，上限 60000' } }, []),
+      exec: execReadCss, meta: { label: '读网页CSS', desc: '读取元素计算样式与样式表规则，辅助写样式脚本' } },
     { def: def('sc_create_script', '创建一段 JavaScript 脚本并存入脚本库。代码在当前页面油猴脚本的壳内运行，可用 GM_*、AIAssistant、AIWorkspace 等 API；设置 enabled=true 可让脚本在页面加载时自动执行。也可在代码里写 // ==UserScript== 头，导出独立脚本时会自动保留元数据。',
       { name: { type: 'string', description: '脚本名，如 auto_scroll.js（自动补 .js）' }, code: { type: 'string', description: 'JavaScript 源码' },
         desc: { type: 'string', description: '脚本说明（可选）' }, match: { type: 'string', description: '独立脚本的 @match 网址匹配，默认 *://*/*（可选）' },
@@ -371,6 +651,7 @@
     list: execList, get: function (n) { return loadAll()[keyOf(n)] || null; },
     create: execCreate, edit: execEdit, remove: execDelete, toggle: execToggle,
     run: execRun, read: execRead, export: execExport,
+    readHTML: execReadHtml, readCSS: execReadCss,
     buildUserScript: function (n) { var r = loadAll()[keyOf(n)]; return r ? buildUserScript(r) : null; }
   };
 
@@ -501,7 +782,7 @@
       curName = name;
       vnameEl.textContent = name;
       codeEl.value = code;
-      vinfoEl.textContent = '在壳内运行，可用 GM_* / AIAssistant / AIWorkspace / console';
+      vinfoEl.textContent = '壳内可用 GM_* / AIAssistant / AIWorkspace / api.readHTML() / api.readCSS()';
       outEl.classList.remove('show');
       viewEl.classList.add('open');
     }
