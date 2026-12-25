@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.6.9
+// @version      2.7.0
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -34,6 +34,8 @@
  * - v2.5.4：修复长截图混入 AI 面板（克隆 DOM 后清除行内 style 会抹掉 #aa-wrap 的 display:none，导致全屏半透明玻璃面板渲染进截图）；改为从克隆 DOM 中直接移除 #aa-wrap 节点
  * - v2.5.5：长截图内联页面图片——用 GM_xmlhttpRequest 跨域把 img 转成 data URL 后写入克隆 DOM，章节插图/图标不再丢失；SVG 必须用 data: URI 加载（Blob URL 含 foreignObject 会污染 canvas）
  * - v2.5.6：修复回答与跳转后极端卡顿——read_page 不再逐元素调 innerText（上千次强制重排），改为定位主内容容器整体读取；流式输出只增量更新当前回答框，不再每 token 全量重建历史；read_page/fetch_page 优先主内容容器并隐藏导航侧边栏等噪音，解决原神 wiki 抓回整页菜单不含正文；恢复「自动注入网页内容」开关并在底部增加「读网页」快捷开关
+ * - v2.7.0：桌面分屏夹逼——缩窄 html 后，用 100vw / position:fixed / 固定 margin 按原视口布局的站点（Bing、MSN 等）
+ *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
@@ -1344,7 +1346,9 @@
       'transition:transform .34s cubic-bezier(.34,1.3,.5,1),opacity .26s ease,visibility 0s linear .27s;}' +
     '@media (max-width:600px){#aa-panel{position:fixed;inset:0;right:0;bottom:0;width:100%;height:100%;max-width:none;max-height:none;border-radius:0;border:0;transform-origin:center;}#aa-panel.hidden{transform:translateY(100%);}}' +
     /* 桌面端分屏：左侧原网页、右侧竖屏窄栏显示 AI 面板；关闭后移除 aa-split 完全恢复 */
-    'html.aa-split{--aa-split-w:min(420px,calc(100vw - 360px));width:calc(100% - var(--aa-split-w))!important;}' +
+    'html{--aa-split-w:0px;}' +
+    'html.aa-split{--aa-split-w:min(420px,calc(100vw - 360px));width:calc(100% - var(--aa-split-w))!important;overflow-x:hidden!important;}' +
+    'html.aa-split body{max-width:100%!important;overflow-x:clip!important;}' +
     'html.aa-split #aa-panel{position:fixed;top:0;right:0;bottom:0;left:auto;width:var(--aa-split-w);height:100%;max-width:none;max-height:none;border-radius:0;border:0;border-left:1px solid rgba(0,0,0,.08);box-shadow:-4px 0 24px rgba(15,23,42,.08);transform-origin:right center;}' +
     'html.aa-split #aa-panel.hidden{transform:translateX(100%);opacity:0;}' +
     '#aa-head{height:50px;min-height:50px;display:flex;align-items:center;gap:4px;padding:0 14px;background:#fff;border-bottom:1px solid rgba(0,0,0,.06);color:#0f1115;}' +
@@ -1798,16 +1802,67 @@
       _vpMeta = null; _vpOrig = null; _vpCreated = false; _vpLocked = false;
     }
     function isPortraitLayout() { return window.innerWidth <= 600; }
+    /* 分屏夹逼：缩小 html 宽度后，页面里用 100vw / position:fixed 铺满视口的元素仍按原视口宽布局，
+       会伸到右侧 AI 面板下面（Bing/MSN 等站点），看起来「没被挤到左屏」。
+       打开分屏时把超出左屏宽度的元素临时限宽到 calc(100vw - var(--aa-split-w))，关闭时完整还原。 */
+    var _clamped = [];
+    function unclampPage() {
+      for (var i = 0; i < _clamped.length; i++) {
+        var c = _clamped[i], st = c.el.style;
+        if (c.mw !== null) st.setProperty('max-width', c.mw, c.mwPri); else st.removeProperty('max-width');
+        if (c.mnw !== null) st.setProperty('min-width', c.mnw, c.mnwPri); else st.removeProperty('min-width');
+        if (c.rt !== null) st.setProperty('right', c.rt, c.rtPri); else st.removeProperty('right');
+        if (c.ml !== null) st.setProperty('margin-left', c.ml, c.mlPri); else st.removeProperty('margin-left');
+      }
+      _clamped = [];
+    }
+    function clampPageForSplit() {
+      unclampPage();
+      if (!document.documentElement.classList.contains('aa-split')) return;
+      var vw = window.innerWidth, splitW = Math.min(420, vw - 360), leftW = vw - splitW;
+      var cap = 'calc(100vw - var(--aa-split-w))';
+      var nodes = document.body ? document.body.querySelectorAll('*') : [];
+      var hits = [];
+      // 先统一快照测量，避免边改样式边测量造成连锁误判
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.id === 'aa-wrap' || (el.closest && el.closest('#aa-wrap'))) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width <= 0) continue;
+        if (r.width > leftW + 4 || r.right > leftW + 4) hits.push({ el: el, w: r.width, right: r.right });
+      }
+      for (var j = 0; j < hits.length; j++) {
+        var h = hits[j], st = h.el.style, cs = getComputedStyle(h.el);
+        _clamped.push({ el: h.el, mw: st.getPropertyValue('max-width'), mwPri: st.getPropertyPriority('max-width'),
+                        mnw: st.getPropertyValue('min-width'), mnwPri: st.getPropertyPriority('min-width'),
+                        rt: st.getPropertyValue('right'), rtPri: st.getPropertyPriority('right'),
+                        ml: st.getPropertyValue('margin-left'), mlPri: st.getPropertyPriority('margin-left') });
+        if (h.w > leftW + 4) {
+          st.setProperty('max-width', cap, 'important');
+          if (parseFloat(cs.minWidth) > leftW) st.setProperty('min-width', '0px', 'important');
+        }
+        // 部分站点（如 Bing 页脚）为滚动条预留负的 right 偏移，会越过左屏伸到面板下，归零
+        if ((cs.position === 'absolute' || cs.position === 'fixed') && cs.right && parseFloat(cs.right) < 0) {
+          st.setProperty('right', '0px', 'important');
+        }
+        // 静态/相对定位元素若靠固定 margin-left 按初始视口定位而右边缘越界（如 Bing 搜索框），归零
+        if (h.right > leftW + 4 && cs.position !== 'fixed' && parseFloat(cs.marginLeft) > 0) {
+          st.setProperty('margin-left', '0px', 'important');
+        }
+      }
+    }
     function applyLayoutMode() {
       var portrait = isPortraitLayout();
       document.documentElement.classList.toggle('aa-split', !portrait);
       document.documentElement.classList.toggle('aa-lock', portrait);
       document.body.classList.toggle('aa-lock', portrait);
-      if (portrait) lockViewportZoom(); else unlockViewportZoom();
+      if (portrait) { unclampPage(); lockViewportZoom(); }
+      else { unlockViewportZoom(); clampPageForSplit(); }
     }
     function restoreLayoutMode() {
       document.documentElement.classList.remove('aa-split', 'aa-lock');
       document.body.classList.remove('aa-lock');
+      unclampPage();
       unlockViewportZoom();
     }
 
@@ -1822,10 +1877,12 @@
       closeModelMenu();
     }
     // 窗口尺寸/横竖屏变化时，若面板处于展开态则同步切换竖屏全屏 / 桌面分屏
-    var _lastPortrait = isPortraitLayout();
+    var _lastPortrait = isPortraitLayout(), _clampTimer = null;
     window.addEventListener('resize', function () {
+      if (panel.classList.contains('hidden')) return;
       var p = isPortraitLayout();
-      if (p !== _lastPortrait) { _lastPortrait = p; if (!panel.classList.contains('hidden')) applyLayoutMode(); }
+      if (p !== _lastPortrait) { _lastPortrait = p; applyLayoutMode(); }
+      else if (!p) { clearTimeout(_clampTimer); _clampTimer = setTimeout(clampPageForSplit, 140); }
     });
     window.addEventListener('pagehide', unlockViewportZoom);
 
