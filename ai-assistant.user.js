@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.0
+// @version      2.7.1
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -38,6 +38,7 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.1：外部工具支持即时注销与设置页热刷新——新增 unregisterTool(name)，registerTool / unregisterTool 派发 aa-tools-updated 事件，设置页打开时自动刷新工具开关列表（配套「自定义工具拓展」：AI 可创建/编辑/删除工具，新增后立即生效无需刷新页面）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
  * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
  * - v2.5.8：设置弹窗改为固定尺寸白色弹层（手机底部弹出 / 桌面居中）+ 左侧导航 + 36×20 药丸开关（风格对齐 aichat，主题色仅作强调色）；删除设置页所有括号说明与冗余提示文案，取消/保存按钮合并为右上角 ✕ 保存并关闭；整体界面改为白色实底风格（面板/头部/消息区/输入区/抽屉），AI 气泡浅灰实底；修复设置 ✕ 图标无描边不可见的问题；关闭态面板/悬浮球挂 visibility:hidden 彻底移出合成层，渲染缓存 _ghtml/_gsig 不再随持久化落盘（空闲卡顿优化）
@@ -555,13 +556,27 @@
      设置→工具 标签页可逐项关闭每个工具（toolToggles 缺省视为开启）；
      附属脚本经 registerTool 注入的外部工具一并参与注入 / 开关 / 执行 */
   var EXT_TOOLS = []; // [{ def:{type:'function',function:{...}}, exec:fn(args)=>Promise, meta:{label,desc} }]
+  function notifyToolsUpdated() {
+    try { W.dispatchEvent(new CustomEvent('aa-tools-updated')); } catch (e) {}
+  }
   function registerTool(def, exec, meta) {
     if (!def || !def.function || !def.function.name || typeof exec !== 'function') return false;
     for (var i = 0; i < EXT_TOOLS.length; i++) {
       if (EXT_TOOLS[i].def.function.name === def.function.name) EXT_TOOLS.splice(i, 1);
     }
     EXT_TOOLS.push({ def: def, exec: exec, meta: meta || {} });
+    notifyToolsUpdated();
     return true;
+  }
+  function unregisterTool(name) {
+    var removed = false;
+    for (var i = EXT_TOOLS.length - 1; i >= 0; i--) {
+      if (EXT_TOOLS[i].def && EXT_TOOLS[i].def.function && EXT_TOOLS[i].def.function.name === name) {
+        EXT_TOOLS.splice(i, 1); removed = true;
+      }
+    }
+    if (removed) notifyToolsUpdated();
+    return removed;
   }
   function toolLabelOf(name) {
     if (TOOL_LABEL[name]) return TOOL_LABEL[name];
@@ -2921,6 +2936,9 @@
       });
       $('#s-tools').innerHTML = html;
     }
+    try { W.addEventListener('aa-tools-updated', function () {
+      if (setmask && setmask.classList.contains('open')) renderToolSwitches();
+    }); } catch (e) {}
     function renderModelChips(models) {
       $('#s-models').innerHTML = models.map(function (m, i) {
         return '<span class="aa-chip">' + esc(m) + '<span class="x" data-rm="' + i + '">✕</span></span>';
@@ -3110,7 +3128,7 @@
     /* ============ 对外接口 ============ */
     W.AIAssistant = {
       open: openPanel, close: closePanel, openSettings: openSettings,
-      registerTool: registerTool,
+      registerTool: registerTool, unregisterTool: unregisterTool,
       execTool: executeTool,
       captureScreenshot: captureLongScreenshot,
       toast: toastMsg,

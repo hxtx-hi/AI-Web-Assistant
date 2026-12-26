@@ -306,6 +306,26 @@ footer .links{margin-bottom:8px}
   </div>
 </div>
 
+<div class="ext-card glass">
+  <div class="ext-icon" style="background:linear-gradient(135deg,#f59e0b,#ec4899)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4l-6.6 6.6a2 2 0 0 0 2.8 2.8l6.6-6.6a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.8-2.8z"/></svg>
+  </div>
+  <div class="ext-body">
+    <h3>AI 自定义工具拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.0</span></h3>
+    <p>让 AI 按需给自己造工具：创建 / 编辑 / 删除自定义工具，用 JSON Schema 定义参数、用 JavaScript 编写执行体（支持 async、console 日志与 return）。新增的工具立刻注册进主脚本工具列表，无需刷新页面即可调用；也可在面板「自定义工具」抽屉里查看、启停、编辑与测试。</p>
+    <div class="ext-tags">
+      <span class="ext-tag">创建 / 编辑 / 删除工具</span>
+      <span class="ext-tag">JSON Schema 参数</span>
+      <span class="ext-tag">新增即时生效免刷新</span>
+      <span class="ext-tag">跨页持久化 + 工具开关</span>
+    </div>
+    <div class="ext-btns">
+      <a class="ext-btn ext-btn-install" href="https://hxtx-hi.github.io/AI-Web-Assistant/ai-custom-tools.user.js"><svg width="16" height="16" viewBox="0 0 16 16" fill="#fff"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 立即安装</a>
+      <a class="ext-btn ext-btn-src" href="https://github.com/hxtx-hi/AI-Web-Assistant/blob/main/ai-custom-tools.user.js" target="_blank"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 查看源码</a>
+    </div>
+  </div>
+</div>
+
 <div class="ext-more glass">
   <span class="icon">🧩</span>
   更多拓展开发中，敬请期待……
@@ -344,6 +364,21 @@ footer .links{margin-bottom:8px}
   </ul>
   <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
     脚本库存于脚本管理器持久化存储（命名空间 <code>aiwebassist_sc_scripts</code>），仅存本地不上传；单脚本 ≤ 512KB、脚本库总量 ≤ 8MB。脚本在当前页面上下文执行，请只运行你信任的代码。
+  </p>
+</div>
+
+<div class="detail glass">
+  <h3>AI 自定义工具拓展 · AI 工具一览</h3>
+  <ul>
+    <li><strong>创建工具</strong> — 传入工具名、功能描述、JSON Schema 参数与 JS 执行体，创建后立即注册进 AI 工具列表，无需刷新页面</li>
+    <li><strong>编辑工具</strong> — 修改描述、代码、参数、显示名、超时、启停或重命名，修改即时生效</li>
+    <li><strong>删除工具</strong> — 删除并立即从工具列表注销</li>
+    <li><strong>列自定义工具</strong> — 查看全部自定义工具的名称、参数、启用与注册状态</li>
+    <li><strong>自定义工具执行环境</strong> — 在 AsyncFunction 壳内运行，可通过 <code>args</code> 读取参数、<code>console.log</code> 输出日志、<code>return</code> 返回结果，支持 <code>await</code> 与 <code>GM_*</code> / <code>AIAssistant</code> / <code>AIWorkspace</code> / <code>AIScripts</code> / <code>document</code> 等能力，默认 10 秒超时</li>
+    <li><strong>用户端抽屉</strong> — 面板头部扳手按钮打开：工具列表（启停 / 编辑 / 测试）、新建、保存并启用、测试运行</li>
+  </ul>
+  <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
+    自定义工具存于脚本管理器持久化存储（命名空间 <code>aiwebassist_ct_tools</code>），仅存本地不上传，跨页自动同步；自动进入 <code>设置 → 工具</code> 开关页，可逐项关闭。需配合主脚本 v2.7.1 及以上使用。
   </p>
 </div>
 
