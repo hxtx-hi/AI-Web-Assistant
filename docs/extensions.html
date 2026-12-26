@@ -326,6 +326,26 @@ footer .links{margin-bottom:8px}
   </div>
 </div>
 
+<div class="ext-card glass">
+  <div class="ext-icon" style="background:linear-gradient(135deg,#00b6ff,#fb7299)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7M9 11h5"/></svg>
+  </div>
+  <div class="ext-body">
+    <h3>Bwiki 拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.0</span></h3>
+    <p>让 AI 回答游戏问题时优先查 BWIKI：只注册一个 <code>Bwiki</code> 工具，支持中文/英文游戏名或游戏代号定位，检索词条名、概述与词条链接；关键词命中词条名时自动跳转并返回词条页正文。AI 在游戏相关问题上优先相信 Wiki，减少对通用搜索引擎的依赖。</p>
+    <div class="ext-tags">
+      <span class="ext-tag">游戏问题优先 Wiki</span>
+      <span class="ext-tag">中英文游戏名 / 代号</span>
+      <span class="ext-tag">词条页自动跳转</span>
+      <span class="ext-tag">工具开关可控</span>
+    </div>
+    <div class="ext-btns">
+      <a class="ext-btn ext-btn-install" href="https://hxtx-hi.github.io/AI-Web-Assistant/ai-bwiki.user.js"><svg width="16" height="16" viewBox="0 0 16 16" fill="#fff"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 立即安装</a>
+      <a class="ext-btn ext-btn-src" href="https://github.com/hxtx-hi/AI-Web-Assistant/blob/main/ai-bwiki.user.js" target="_blank"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> 查看源码</a>
+    </div>
+  </div>
+</div>
+
 <div class="ext-more glass">
   <span class="icon">🧩</span>
   更多拓展开发中，敬请期待……
@@ -379,6 +399,20 @@ footer .links{margin-bottom:8px}
   </ul>
   <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
     自定义工具存于脚本管理器持久化存储（命名空间 <code>aiwebassist_ct_tools</code>），仅存本地不上传，跨页自动同步；自动进入 <code>设置 → 工具</code> 开关页，可逐项关闭。需配合主脚本 v2.7.1 及以上使用。
+  </p>
+</div>
+
+<div class="detail glass">
+  <h3>Bwiki 拓展 · 唯一工具 Bwiki</h3>
+  <ul>
+    <li><strong>何时调用</strong> — 问到任何游戏相关问题（原神剧情、角色设定、攻略、数值、活动、任务等）时，AI 必须先调用 <code>Bwiki</code> 并以 Wiki 内容为准，优先相信 Wiki，避免用 Exa / AnySearch / Bing 等通用搜索结果覆盖 Wiki 记载</li>
+    <li><strong>gamename</strong> — 游戏名，支持中文或英文（如「原神」「Genshin Impact」「崩坏：星穹铁道」）；通过 Bwiki 总站游戏目录精确匹配，未命中则用主站搜索结果的第一个游戏代号</li>
+    <li><strong>gameid</strong> — 游戏代号（如原神 <code>ys</code>、崩坏：星穹铁道 <code>sr</code>、明日方舟 <code>arknights</code>）；与 gamename 二选一必填，已知代号时优先使用</li>
+    <li><strong>search</strong> — 检索关键词或词条名，必填；请求 <code>https://searchwiki.biligame.com/&lt;gameid&gt;/index.php?search=关键词&amp;go=前往</code></li>
+    <li><strong>返回结果</strong> — 若搜索页自动跳转到词条页（关键词即词条名），返回跳转后的词条页正文；否则返回搜索结果页的相关词条名、概述与词条链接</li>
+  </ul>
+  <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
+    总站游戏目录与名称解析结果仅缓存于本地脚本管理器存储（<code>aiwebassist_bwiki_catalog</code> / <code>aiwebassist_bwiki_gamecache</code>），不上传；自动进入 <code>设置 → 工具</code> 开关页，关闭后不再注入工具与系统提示。需配合主脚本 v2.7.6 及以上使用。
   </p>
 </div>
 

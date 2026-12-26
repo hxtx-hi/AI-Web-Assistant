@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.5
+// @version      2.7.6
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,7 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.6：外部工具注册支持 meta.systemHint，启用的拓展可向系统提示追加领域偏好（配套「Bwiki 拓展」：游戏相关问题优先相信 Bwiki Wiki）
  * - v2.7.5：修复嵌入设置页的拓展标签空白（pane 高度归零）；新对话图标改规整方框加号并禁止空对话下重复新建；搜索渠道改为多选并按优先级串行尝试，搜索引擎多选优先级可调，web_search 动态向 AI 声明已开启渠道与引擎
  * - v2.7.4：新对话按钮移到主界面设置键左侧；设置新增「拓展管理」标签页（清空指定拓展数据 / 调整拓展按钮顺序 / 将拓展按钮移到设置作为标签页）；
  *         搜索渠道新增 AnySearch（免费/带 Key）与「网络搜索引擎」（百度/谷歌/必应/搜狗微信/有道词典/百度百科/必应国际/自定义多选，抓网页解析结果，AI 可用 source 指定来源）
@@ -2607,17 +2608,21 @@
     }
 
     function buildMessages(conv, cfg) {
-      var out = [{
-        role: 'system',
-        content: '你是一个运行在用户浏览器中的 AI 助手，默认用中文简洁清晰地回答，支持 Markdown 与 LaTeX 公式。' +
+      var sys = '你是一个运行在用户浏览器中的 AI 助手，默认用中文简洁清晰地回答，支持 Markdown 与 LaTeX 公式。' +
                  '你可以使用工具读取当前网页、点击元素、跳转网页、联网搜索。与网页相关的问题优先调用 read_page。' +
                  '重要：你拥有完整的对话历史。开启「自动注入网页内容」时，每次提问前与每次换页续接后，系统都会先自动调用一次 read_page 并把当前网页内容作为工具结果永久记录在历史中；' +
                  '需要跨页面总结时，回顾历史中每一次 read_page 结果，不要遗漏任何一页，也不要把旧页内容误当成新页。' +
                  '关于工具失败：调用失败有可能是正常现象（例如站点拦截跨域请求、元素不存在、页面无此功能、网络受限等），此时直接用自然语言如实告诉用户即可，不必反复用相同或其他方法调用工具重试，也不要为此消耗额外轮次。' +
                  (cfg.cremator ? '若看到标记为「已焚化」的记忆墓碑且其内容对当前任务重新重要，可用 necromancy 工具凭墓碑中的召回 ID 取回原文。' : '') +
-                 (cfg.autoCompact !== false && conv.archive && conv.archive.length ? '较早的对话已压缩为摘要，但原文仍完整保留；若摘要缺少某项原始细节，可调用 recall_archive 工具按关键词召回原文。' : '') +
-                 '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title
-      }];
+                 (cfg.autoCompact !== false && conv.archive && conv.archive.length ? '较早的对话已压缩为摘要，但原文仍完整保留；若摘要缺少某项原始细节，可调用 recall_archive 工具按关键词召回原文。' : '');
+      var tt = cfg.toolToggles || {};
+      for (var hi = 0; hi < EXT_TOOLS.length; hi++) {
+        var het = EXT_TOOLS[hi];
+        if (het.meta && het.meta.systemHint && het.def && het.def.function &&
+            tt[het.def.function.name] !== false) sys += '\n' + het.meta.systemHint;
+      }
+      sys += '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title;
+      var out = [{ role: 'system', content: sys }];
       conv.messages.forEach(function (m) {
         if (m.role === 'summary') {
           // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
