@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.1
+// @version      2.7.2
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -38,6 +38,7 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.2：悬浮球出格自动回归——每次加载页面（及窗口尺寸变化）检测悬浮球是否完整在视口内，若因跨分辨率/跨设备同步坐标导致出格，自动夹回最近的屏幕边缘内部并写回持久化坐标
  * - v2.7.1：外部工具支持即时注销与设置页热刷新——新增 unregisterTool(name)，registerTool / unregisterTool 派发 aa-tools-updated 事件，设置页打开时自动刷新工具开关列表（配套「自定义工具拓展」：AI 可创建/编辑/删除工具，新增后立即生效无需刷新页面）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
  * - v2.6.0：设置新增「工具」标签页（8 个工具逐项开关，关闭后不再注入给 AI）；思考与工具调用展示对齐 DeepSeek Harness Web UI——思考为灰色斜体「思考中…」微光动画 /「已深度思考（用时 Xs）」可折叠，工具为终端风卡片行 ⏺ 工具名(参数摘要) + 状态点（执行中旋转 / 成功绿 / 失败红）+ 用时；输入区新增「+」按钮可附加图片与文件（图片多模态发给模型、文本文件内容并入提问）；所有下拉菜单全部自写（通用自定义下拉组件替换思考深度 / 服务商预设 / 搜索服务三处原生 select）
@@ -1707,6 +1708,21 @@
       setPos(currentX, currentY);
       Store.set('pos', '');
     }
+    /* 出格自动回归：把悬浮球夹回最近的屏幕边缘内部（留 8px 安全边距）并写回坐标 */
+    function clampFabInView() {
+      var r = fab.getBoundingClientRect();
+      var w = r.width || fab.offsetWidth || 52, h = r.height || fab.offsetHeight || 52;
+      var pad = 8;
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var tx = Math.min(Math.max(r.left, pad), Math.max(pad, vw - w - pad));
+      var ty = Math.min(Math.max(r.top, pad), Math.max(pad, vh - h - pad));
+      if (Math.abs(tx - r.left) < 1 && Math.abs(ty - r.top) < 1) return false;
+      var nx = currentX + (tx - r.left), ny = currentY + (ty - r.top);
+      setPos(nx, ny);
+      currentX = nx; currentY = ny;
+      Store.set('pos', Math.round(nx) + ',' + Math.round(ny));
+      return true;
+    }
     var savedPos = Store.get('pos', '');
     if (savedPos) {
       var parts = String(savedPos).split(',');
@@ -1715,7 +1731,15 @@
         setPos(currentX, currentY);
       }
     }
-    requestAnimationFrame(function () { if (!savedPos) resetPos(); });
+    requestAnimationFrame(function () {
+      if (!savedPos) resetPos();
+      else clampFabInView();
+    });
+    var _clampT = null;
+    window.addEventListener('resize', function () {
+      if (_clampT) clearTimeout(_clampT);
+      _clampT = setTimeout(clampFabInView, 120);
+    });
 
     function onDown(e) {
       isDragging = true; hasMoved = false;
