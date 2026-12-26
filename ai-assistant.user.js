@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.6
+// @version      2.7.7
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,8 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.7：修复「顶栏显示 55k/120k 却提前触发上下文压缩」——压缩判定与顶栏显示统一取 buildMessages 的真实 API 上下文估算；
+ *         token 估算只统计实际发往 API 的字段，排除 assistant.tools 工具结果 UI 副本的重复计数，避免估算翻倍误触发压缩
  * - v2.7.6：外部工具注册支持 meta.systemHint，启用的拓展可向系统提示追加领域偏好（配套「Bwiki 拓展」：游戏相关问题优先相信 Bwiki Wiki）
  * - v2.7.5：修复嵌入设置页的拓展标签空白（pane 高度归零）；新对话图标改规整方框加号并禁止空对话下重复新建；搜索渠道改为多选并按优先级串行尝试，搜索引擎多选优先级可调，web_search 动态向 AI 声明已开启渠道与引擎
  * - v2.7.4：新对话按钮移到主界面设置键左侧；设置新增「拓展管理」标签页（清空指定拓展数据 / 调整拓展按钮顺序 / 将拓展按钮移到设置作为标签页）；
@@ -2588,23 +2590,34 @@
 
     /* 粗估 token 数：中英混合按 字符数/1.8 估算 */
     function estimateTk(s) { return Math.ceil((s || '').length / 1.8); }
-    /* 单条消息 token 估算：图片 base64 不计入字符数，按每张固定 ~1200 tk 估（视觉 token 常见量级），
-       否则一张长截图会被误算成几十万 token 触发错误的上下文压缩/截断 */
+    /* 单条消息 token 估算：只统计实际会发往 API 的字段，与 buildMessages 的投影保持一致。
+       关键：assistant.tools 是工具结果的 UI 显示副本（同一份 content 已在 tool 消息里存过一遍），
+       若按整条消息 JSON.stringify 会把每份工具结果重复计入，使估算翻倍，出现「顶栏显示 55k/120k
+       却触发压缩」的错判；另外图片 base64 不计入字符数，按每张固定 ~1200 tk 估。 */
     function estimMsgTk(m) {
       if (!m) return 0;
-      if (Array.isArray(m.content)) {
-        var c = {};
-        for (var k in m) c[k] = (k === 'content') ? m.content.map(function (p) {
-          return (p && p.type === 'image_url') ? { type: 'image_url' } : p;
-        }) : m[k];
-        return estimateTk(JSON.stringify(c)) + 1200 * m.content.filter(function (p) { return p && p.type === 'image_url'; }).length;
+      var c = { role: m.role === 'summary' ? 'system' : m.role };
+      var imgs = 0;
+      if (m.role === 'tool') c.tool_call_id = m.tool_call_id;
+      if (m.role === 'summary') {
+        c.content = '【此前对话的压缩摘要（原文已归档，可召回）】\n' + (m.text || '');
+      } else if (Array.isArray(m.content)) {
+        imgs = m.content.filter(function (p) { return p && p.type === 'image_url'; }).length;
+        c.content = m.content.map(function (p) {
+          return (p && p.type === 'image_url') ? { type: 'image_url', image_url: { url: '' } } : p;
+        });
+      } else {
+        c.content = m.content || '';
+        var extra = (m.images && m.images.length) ? m.images : (m.image ? [m.image] : null);
+        if (extra) {
+          imgs = extra.length;
+          c.content = [{ type: 'text', text: c.content }].concat(extra.map(function () {
+            return { type: 'image_url', image_url: { url: '' } };
+          }));
+        }
       }
-      if (m.images || m.image) {
-        var c2 = {}, nImg = m.images ? m.images.length : 1;
-        for (var k2 in m) if (k2 !== 'image' && k2 !== 'images') c2[k2] = m[k2];
-        return estimateTk(JSON.stringify(c2)) + 1200 * nImg;
-      }
-      return estimateTk(JSON.stringify(m));
+      if (m.role === 'assistant' && m.apiToolCalls && m.apiToolCalls.length) c.tool_calls = m.apiToolCalls;
+      return estimateTk(JSON.stringify(c)) + 1200 * imgs;
     }
 
     function buildMessages(conv, cfg) {
@@ -2700,10 +2713,10 @@
       });
     }
 
+    /* 压缩判定口径与顶栏显示完全统一：直接取 buildMessages 构造出的实际 API 上下文估算值，
+       避免「顶栏显示未超阈值、却因另一套估算触发压缩」的错位 */
     function estimateConvTk(conv, cfg) {
-      var total = 500;
-      conv.messages.forEach(function (m) { total += estimMsgTk(m); });
-      return total;
+      return buildMessages(conv, cfg).tokens;
     }
 
     function msgBrief(m) {
@@ -2832,9 +2845,12 @@
       });
     }
 
-    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话 */
+    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话。
+       判定前同步顶栏读数，保证「右上角显示的用量」与「压缩判定用的用量」是同一个值，
+       避免工具轮次新增结果后顶栏仍停留在上一轮读数、看起来像远低于阈值就压缩。 */
     function prepareContext(conv, cfg) {
       var est = estimateConvTk(conv, cfg);
+      updateCtxDisplay(est);
       if (est <= ctxParams(cfg).compactAt) return Promise.resolve();
       var chain = Promise.resolve();
       if (cfg.cremator) chain = chain.then(function () { return cremate(conv, cfg); });
