@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.3
-// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
+// @version      2.7.4
+// @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
 // @match        https://*/*
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_deleteValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @run-at       document-end
@@ -38,6 +39,8 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.4：新对话按钮移到主界面设置键左侧；设置新增「拓展管理」标签页（清空指定拓展数据 / 调整拓展按钮顺序 / 将拓展按钮移到设置作为标签页）；
+ *         搜索渠道新增 AnySearch（免费/带 Key）与「网络搜索引擎」（百度/谷歌/必应/搜狗微信/有道词典/百度百科/必应国际/自定义多选，抓网页解析结果，AI 可用 source 指定来源）
  * - v2.7.3：上下文阈值输入支持 161k / 161ktk 等简写并显式显示生效阈值——此前输入框为 number 类型，填「161k」会被浏览器清空并在保存时静默回退到 16000，导致误以为设了 161k 却很早压缩；顶栏用量同步显示当前压缩阈值，便于核对；压缩触发与模型窗口无关，只取决于本地 compactAt
  * - v2.7.2：悬浮球出格自动回归——每次加载页面（及窗口尺寸变化）检测悬浮球是否完整在视口内，若因跨分辨率/跨设备同步坐标导致出格，自动夹回最近的屏幕边缘内部并写回持久化坐标
  * - v2.7.1：外部工具支持即时注销与设置页热刷新——新增 unregisterTool(name)，registerTool / unregisterTool 派发 aa-tools-updated 事件，设置页打开时自动刷新工具开关列表（配套「自定义工具拓展」：AI 可创建/编辑/删除工具，新增后立即生效无需刷新页面）
@@ -79,6 +82,10 @@
     injectPage: false,
     searchProvider: 'exa-free',
     exaKey: '',
+    anysearchKey: '',
+    selectedEngines: ['baidu'],
+    customEngines: [],
+    extMgr: { order: [], placement: {} },
     useStream: true,
     enableWebSearch: true,
     autoCompact: true,
@@ -464,8 +471,157 @@
     }).catch(function (e) { return JSON.stringify({ success: false, error: 'DDG 搜索失败：' + e.message }); });
   }
 
-  function webSearch(query, numResults) {
+  /* ============ 搜索渠道：AnySearch 与网络搜索引擎（抓网页解析结果） ============ */
+  var SEARCH_ENGINES = [
+    { id: 'baidu',        name: '百度',     url: 'https://www.baidu.com/s?wd={q}' },
+    { id: 'google',       name: '谷歌',     url: 'https://www.google.com/search?q={q}' },
+    { id: 'bing',         name: '必应',     url: 'https://www.bing.com/search?q={q}' },
+    { id: 'sogou_weixin', name: '搜狗微信', url: 'https://weixin.sogou.com/weixin?type=2&query={q}' },
+    { id: 'youdao',       name: '有道词典', url: 'https://dict.youdao.com/result?word={q}&lang=en' },
+    { id: 'baike',        name: '百度百科', url: 'https://baike.baidu.com/search/word?word={q}' },
+    { id: 'bing_en',      name: '必应国际', url: 'https://www.bing.com/search?q={q}&setlang=en-US&cc=US' }
+  ];
+  var ENGINE_SELECTORS = {
+    baidu:        '#content_left .result, #content_left .c-container',
+    google:       'div.MjjYud, div.g, div.tF2Cxc',
+    bing:         'li.b_algo',
+    bing_en:      'li.b_algo',
+    sogou_weixin: '.news-list li, .txt-box',
+    youdao:       '.trans-container, #phrsListTab, .trans-wrapper',
+    baike:        '.search-result-item, .result-item, .para, .lemma-summary'
+  };
+  function allEngines(cfg) {
+    var list = SEARCH_ENGINES.slice();
+    var customs = (cfg && cfg.customEngines) || [];
+    for (var i = 0; i < customs.length; i++) {
+      var c = customs[i];
+      if (c && c.name && c.url) list.push({ id: c.id || ('ce_' + i), name: c.name, url: c.url, custom: true });
+    }
+    return list;
+  }
+  function pickEngine(source, cfg) {
+    var list = allEngines(cfg);
+    var enabled = (cfg && cfg.selectedEngines && cfg.selectedEngines.length) ? cfg.selectedEngines : ['baidu'];
+    var q = String(source || '').trim().toLowerCase();
+    if (!q) {
+      for (var i = 0; i < enabled.length; i++) {
+        for (var j = 0; j < list.length; j++) if (list[j].id === enabled[i]) return list[j];
+      }
+      return list[0];
+    }
+    for (var k = 0; k < list.length; k++) {
+      if (list[k].id.toLowerCase() === q || list[k].name.toLowerCase() === q) return list[k];
+    }
+    for (var m = 0; m < list.length; m++) {
+      if (list[m].name.toLowerCase().indexOf(q) !== -1 || q.indexOf(list[m].name.toLowerCase()) !== -1) return list[m];
+    }
+    return null;
+  }
+  function absUrl(href, base) {
+    if (!href) return '';
+    if (/^https?:\/\//i.test(href)) return href;
+    try { return new URL(href, base).href; } catch (e) { return ''; }
+  }
+  function cleanTxt(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+  function parseEngineHtml(html, eng, limit) {
+    var base = eng.url.replace(/\{q\}/g, 'test');
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var out = [], seen = {};
+    function push(title, url, snippet) {
+      title = cleanTxt(title); snippet = cleanTxt(snippet).slice(0, 500);
+      if (!title && !snippet) return;
+      if (url && seen[url]) return;
+      if (url) seen[url] = 1;
+      out.push({ title: title, url: url || '', snippet: snippet });
+    }
+    var sel = ENGINE_SELECTORS[eng.id];
+    if (sel) {
+      var nodes = doc.querySelectorAll(sel);
+      for (var i = 0; i < nodes.length && out.length < limit; i++) {
+        var n = nodes[i];
+        var a = n.querySelector('h3 a, h2 a, .t a, a[href^="http"]') || (n.tagName === 'A' ? n : null);
+        var href = a ? absUrl(a.getAttribute('href'), base) : '';
+        var title = a ? cleanTxt(a.textContent) : '';
+        var sn = n.querySelector('.c-abstract, .content-right_8Zs40, .b_caption p, .txt-info, .abstract, .snippet, .para, p');
+        var snippet = sn ? cleanTxt(sn.textContent) : cleanTxt(n.textContent).slice(0, 400);
+        if (title || snippet) push(title, href, snippet);
+      }
+    }
+    if (out.length < limit) {
+      var all = doc.querySelectorAll('a[href]');
+      var selfHost = '';
+      try { selfHost = new URL(base).hostname; } catch (e) {}
+      for (var j = 0; j < all.length && out.length < limit; j++) {
+        var a2 = all[j];
+        var u = absUrl(a2.getAttribute('href'), base);
+        if (!u || seen[u]) continue;
+        var t = cleanTxt(a2.textContent);
+        if (t.length < 4) continue;
+        var host = '';
+        try { host = new URL(u).hostname; } catch (e2) {}
+        if (host && (host === selfHost || /(?:^|\.)(?:baidu|google|bing|sogou|youdao|microsoft|w3\.org)\.(?:com|cn|net)$/.test(host))) continue;
+        if (/^(?:登录|注册|帮助|关于|隐私|设置|更多|首页|返回)/.test(t)) continue;
+        var par = a2.parentElement;
+        var snip = par ? cleanTxt(par.textContent).replace(t, '').trim().slice(0, 400) : '';
+        push(t, u, snip);
+      }
+    }
+    return out.slice(0, limit);
+  }
+  function anySearch(query, numResults, key) {
+    var headers = { 'Content-Type': 'application/json', 'X-Anysearch-Client': 'ai-web-assistant/2.7.4' };
+    if (key) headers['Authorization'] = 'Bearer ' + key;
+    return httpRequest({
+      method: 'POST', url: 'https://api.anysearch.com/v1/search', headers: headers,
+      data: JSON.stringify({ query: query, max_results: numResults || 5 })
+    }).then(function (r) {
+      var d;
+      try { d = JSON.parse(r.text); } catch (e) { throw new Error('返回非 JSON：' + r.text.slice(0, 160)); }
+      if (d.code && d.code !== 0) throw new Error(d.message || '错误码 ' + d.code);
+      var results = (d.results || []).map(function (x) {
+        return { title: x.title || '', url: x.url || '', snippet: String(x.snippet || x.text || '').slice(0, 600) };
+      });
+      return JSON.stringify({ success: true, provider: key ? 'AnySearch（带 Key）' : 'AnySearch（免费无密钥）', results: results });
+    }).catch(function (e) { return JSON.stringify({ success: false, error: 'AnySearch 搜索失败：' + e.message }); });
+  }
+  function webEngineSearch(query, source, numResults, cfg) {
+    var eng = pickEngine(source, cfg);
+    if (!eng) {
+      var avail = allEngines(cfg).map(function (e) { return e.name + '(' + e.id + ')'; }).join('、');
+      return Promise.resolve(JSON.stringify({ success: false, error: '未知搜索来源：' + source, available: avail }));
+    }
+    var url = eng.url.indexOf('{q}') !== -1
+      ? eng.url.replace(/\{q\}/g, encodeURIComponent(query))
+      : eng.url + (eng.url.indexOf('?') === -1 ? '?' : '&') + 'q=' + encodeURIComponent(query);
+    return httpRequest({
+      method: 'GET', url: url,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' }
+    }).then(function (r) {
+      var results = parseEngineHtml(r.text, eng, Math.max(1, Math.min(20, parseInt(numResults, 10) || 5)));
+      return JSON.stringify({ success: true, provider: eng.name, source: eng.id, query: query, results: results });
+    }).catch(function (e) { return JSON.stringify({ success: false, error: eng.name + ' 搜索失败：' + e.message }); });
+  }
+  function webSearchDescription(cfg) {
+    var p = cfg.searchProvider || 'exa-free';
+    if (p === 'web-engines') {
+      var en = allEngines(cfg).filter(function (e) { return (cfg.selectedEngines || []).indexOf(e.id) !== -1; });
+      return '联网搜索互联网，通过网页抓取获取搜索结果（标题、链接、摘要）。可选 source 参数指定具体来源：' +
+        (en.map(function (e) { return e.name + '(' + e.id + ')'; }).join('、') || '百度(baidu)') +
+        '；不填则使用默认来源。';
+    }
+    if (p === 'anysearch' || p === 'anysearch-key') return '使用 AnySearch 联网搜索互联网，返回相关网页标题、链接与摘要。';
+    if (p === 'exa-key') return '使用 Exa API 联网搜索互联网，返回相关网页标题、链接与摘要。';
+    if (p === 'ddg') return '使用 DuckDuckGo 联网搜索互联网，返回相关网页标题、链接与摘要。';
+    return '联网搜索互联网，返回相关网页标题、链接与摘要。默认使用 Exa 免费无密钥搜索（可在设置中关闭）。';
+  }
+  function webSearch(query, numResults, source) {
     var cfg = getConfig();
+    if (cfg.searchProvider === 'anysearch') return anySearch(query, numResults, '');
+    if (cfg.searchProvider === 'anysearch-key') {
+      if (!cfg.anysearchKey) return Promise.resolve(JSON.stringify({ success: false, error: '未配置 AnySearch API Key' }));
+      return anySearch(query, numResults, cfg.anysearchKey);
+    }
+    if (cfg.searchProvider === 'web-engines') return webEngineSearch(query, source, numResults, cfg);
     if (cfg.searchProvider === 'exa-key') {
       if (!cfg.exaKey) return Promise.resolve(JSON.stringify({ success: false, error: '未配置 Exa API Key' }));
       return exaKeySearch(query, numResults, cfg.exaKey);
@@ -525,7 +681,8 @@
       description: '联网搜索互联网，返回相关网页标题、链接与摘要。默认使用 Exa 免费无密钥搜索（可在设置中关闭）。',
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: '搜索关键词或自然语言查询' },
-        numResults: { type: 'number', description: '结果数量，默认 5' }
+        numResults: { type: 'number', description: '结果数量，默认 5' },
+        source: { type: 'string', description: '可选：指定搜索来源（网络搜索引擎渠道下可填具体引擎名称或 ID）' }
       }, required: ['query'] }
     } }
   ];
@@ -540,7 +697,7 @@
     type_input:      { name: '输入文本', d: '向输入框填写文字，可回车提交' },
     screenshot_page: { name: '长截图',   d: '整页长截图，以图片返回给 AI 查看' },
     navigate:        { name: '网页跳转', d: '跳转到指定网址' },
-    web_search:      { name: '联网搜索', d: 'Exa / DuckDuckGo 联网搜索' },
+    web_search:      { name: '联网搜索', d: 'Exa / AnySearch / DuckDuckGo / 网络搜索引擎' },
     necromancy:      { name: '记忆召回', d: '凭召回 ID 取回被焚化的记忆原文' },
     recall_archive:  { name: '原文召回', d: '按关键词从已压缩的对话原文中召回完整内容' }
   };
@@ -605,6 +762,12 @@
       if (tt[n] === false) return false;
       return !(n === 'web_search' && cfg.enableWebSearch === false);
     });
+    // web_search 描述随当前渠道动态生成，便于 AI 了解可用来源
+    for (var wi = 0; wi < list.length; wi++) {
+      if (list[wi].function.name === 'web_search') {
+        list[wi] = { type: 'function', function: Object.assign({}, list[wi].function, { description: webSearchDescription(cfg) }) };
+      }
+    }
     if (cfg.cremator && tt.necromancy !== false) list = list.concat([NECRO_TOOL]);
     // 当前会话有压缩归档时才注入原文召回工具（不占无压缩会话的工具位）
     if (cfg.autoCompact !== false && tt.recall_archive !== false) {
@@ -1129,7 +1292,7 @@
       if (name === 'web_search') {
         var scfg = getConfig();
         if (scfg.enableWebSearch === false) return Promise.resolve(JSON.stringify({ success: false, error: '网页搜索已在设置中关闭' }));
-        return webSearch(args.query, args.numResults);
+        return webSearch(args.query, args.numResults, args.source);
       }
       if (name === 'necromancy') {
         // 记忆焚化工的召回：凭召回 ID 从当前会话的焚化账本取回原文
@@ -1488,6 +1651,19 @@
     '.aa-chips{display:flex;flex-wrap:wrap;gap:6px;}.aa-chip{font-size:12px;background:#f1f3f5;border-radius:16px;padding:5px 9px;display:inline-flex;align-items:center;gap:5px;color:#374151;}.aa-chip .x{cursor:pointer;color:#9ca3af;}' +
     '.aa-btnline{display:flex;gap:8px;margin-top:10px;}.aa-btnline button{flex:1;padding:9px;border-radius:10px;border:1px solid rgba(0,0,0,.1);background:#fff;font-size:13px;cursor:pointer;color:#374151;}.aa-btnline button.primary{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
     '.aa-field.ctxnum{display:flex;gap:8px;}.aa-field.ctxnum label{flex:1;display:block;font-size:13px;color:#0f1115;margin-bottom:0;}.aa-field.ctxnum input{margin-top:5px;font-size:13px;padding:8px 10px;}' +
+    '.aa-chip.on{background:rgba(var(--aa-c1-rgb),.12);color:var(--aa-c1);border:1px solid rgba(var(--aa-c1-rgb),.35);}' +
+    '.aa-ce-add{display:flex;gap:6px;margin-top:8px;}.aa-ce-add input{width:100%;min-width:0;border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:8px 9px;font-size:12px;outline:none;font-family:inherit;background:#fff;color:#0f1115;}.aa-ce-add input:focus{border-color:var(--aa-c1);}.aa-ce-add button{flex:none;border:0;border-radius:10px;padding:0 12px;background:var(--aa-c1);color:#fff;font-size:12px;cursor:pointer;font-family:inherit;}' +
+    '.aa-note{font-size:12px;color:#9ca3af;line-height:1.5;margin-top:4px;}' +
+    '.aa-extrow{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid rgba(0,0,0,.06);font-size:13px;color:#0f1115;}' +
+    '.aa-extrow .aa-extname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.aa-extrow button{border:1px solid rgba(0,0,0,.1);background:#fff;border-radius:8px;color:#4b5563;font-size:12px;padding:5px 8px;cursor:pointer;font-family:inherit;flex:none;}' +
+    '.aa-extrow button.on{background:var(--aa-c1);color:#fff;border-color:var(--aa-c1);}' +
+    '.aa-extrow button.danger{color:#ef4444;}' +
+    /* 拓展抽屉嵌入设置标签页时铺满内容区 */
+    '.aa-tabpane[data-pane^="ext-"]{position:relative;overflow:hidden;padding:0;}' +
+    '#aa-setmask .aa-tabpane .aa-ext-embed{position:absolute;inset:0;z-index:1;padding:0;align-items:stretch;justify-content:stretch;}' +
+    '#aa-setmask .aa-tabpane .aa-ext-embed .aa-ws-mask,#aa-setmask .aa-tabpane .aa-ext-embed .aa-sc-mask,#aa-setmask .aa-tabpane .aa-ext-embed .aa-ct-mask{display:none;}' +
+    '#aa-setmask .aa-tabpane .aa-ext-embed .aa-ws-card,#aa-setmask .aa-tabpane .aa-ext-embed .aa-sc-card,#aa-setmask .aa-tabpane .aa-ext-embed .aa-ct-card{width:100%;height:100%;max-width:100%;max-height:100%;border-radius:0;box-shadow:none;}' +
     '.aa-tabpane{display:none;}.aa-tabpane.active{display:block;animation:aaFadeIn .22s ease;}' +
     '@keyframes aaFadeIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}' +
     '#aa-toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);background:rgba(17,24,39,.9);color:#fff;font-size:13px;padding:8px 14px;border-radius:20px;opacity:0;transform:translateX(-50%) translateY(8px);transition:opacity .24s ease,transform .3s cubic-bezier(.34,1.3,.5,1);pointer-events:none;z-index:20;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;}' +
@@ -1569,6 +1745,7 @@
   var ICON_BOT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>';
   var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
   var ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+  var ICON_NEW = '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.8-.3-4-1L3 20l1.1-4.5A8.5 8.5 0 1 1 21 11.5z"/><path d="M12 8v6M9 11h6"/></svg>';
   var ICON_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 3 3 4-4 4 4"/></svg>';
   var ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
   var ICON_THINK = '<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>';
@@ -1586,6 +1763,7 @@
             '<button class="aa-ib" id="aa-menu">' + ICON_MENU + '</button>' +
             '<div class="aa-title">AI 助手</div>' +
             '<span id="aa-ctx" title="本次请求的上下文用量（估算）"></span>' +
+            '<button class="aa-ib" id="aa-newtop" title="新对话">' + ICON_NEW + '</button>' +
             '<button class="aa-ib" id="aa-setting">' + ICON_GEAR + '</button>' +
             '<button class="aa-ib" id="aa-close">' + ICON_CLOSE + '</button>' +
           '</div>' +
@@ -1622,7 +1800,7 @@
             '</div>' +
           '</div>' +
           '<div id="aa-drawer"><div class="aa-mask" id="aa-mask"></div><div class="aa-side">' +
-            '<div class="aa-side-head"><b>对话列表</b><button class="aa-new" id="aa-new">+ 新对话</button></div>' +
+            '<div class="aa-side-head"><b>对话列表</b></div>' +
             '<div id="aa-convlist"></div>' +
           '</div></div>' +
           '<div id="aa-setmask"><div class="aa-set">' +
@@ -1634,6 +1812,7 @@
                 '<div class="aa-navitem" data-tab="model">模型</div>' +
                 '<div class="aa-navitem" data-tab="search">搜索</div>' +
                 '<div class="aa-navitem" data-tab="context">上下文</div>' +
+                '<div class="aa-navitem" data-tab="extmgr">拓展管理</div>' +
               '</div>' +
               '<div class="aa-panewrap">' +
                 '<div class="aa-tabpane active" data-pane="basic">' +
@@ -1654,14 +1833,24 @@
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="search">' +
                   '<div class="aa-row"><span>启用网页搜索工具</span><button class="aa-switch" id="s-websearch"><span class="aa-knob"></span></button></div>' +
-                  '<div class="aa-field" style="margin-top:12px"><label>搜索服务</label><div id="s-searchbox"></div></div>' +
-                  '<div class="aa-field"><label>Exa API Key</label><input id="s-exa" type="password" placeholder="可选"></div>' +
+                  '<div class="aa-field" style="margin-top:12px"><label>搜索渠道</label><div id="s-searchbox"></div></div>' +
+                  '<div class="aa-field" id="s-exa-wrap"><label>Exa API Key</label><input id="s-exa" type="password" placeholder="可选"></div>' +
+                  '<div class="aa-field" id="s-any-wrap" style="display:none"><label>AnySearch API Key</label><input id="s-anykey" type="password" placeholder="可选，留空按匿名免费额度"></div>' +
+                  '<div id="s-webengines" style="display:none">' +
+                    '<div class="aa-sub">搜索引擎设置</div>' +
+                    '<div class="aa-field"><label>预制搜索引擎（多选）</label><div class="aa-chips" id="s-engines"></div></div>' +
+                    '<div class="aa-field"><label>自定义搜索引擎</label>' +
+                      '<div class="aa-ce-add"><input id="s-ce-name" placeholder="名称"><input id="s-ce-url" placeholder="https://…/s?q={q}"><button id="s-ce-add">添加</button></div>' +
+                    '</div>' +
+                    '<div class="aa-note">通过网页获取搜索结果作为工具结果，可多选添加，由 AI 用 source 指定具体来源</div>' +
+                  '</div>' +
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="context">' +
                   '<div class="aa-row"><span>上下文压缩</span><button class="aa-switch" id="s-compact"><span class="aa-knob"></span></button></div>' +
                   '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="text" inputmode="numeric" placeholder="如 201000 或 201k"></label><label>压缩触发阈值（token）<input id="s-compactat" type="text" inputmode="numeric" placeholder="如 161000 或 161k"></label></div>' +
                   '<div class="aa-row" style="border-bottom:0"><span>记忆焚化工</span><button class="aa-switch" id="s-cremator"><span class="aa-knob"></span></button></div>' +
                 '</div>' +
+                '<div class="aa-tabpane" data-pane="extmgr"><div id="s-extmgr"></div></div>' +
               '</div>' +
             '</div>' +
           '</div></div>' +
@@ -2950,12 +3139,145 @@
         }
       }
     });
+    var SEARCH_CHANNELS = [
+      { v: 'exa-free', label: 'Exa（免费无密钥）' },
+      { v: 'exa-key', label: 'Exa API Key' },
+      { v: 'ddg', label: 'DuckDuckGo（免费无密钥）' },
+      { v: 'anysearch', label: 'AnySearch（免费无密钥）' },
+      { v: 'anysearch-key', label: 'AnySearch（带 Key）' },
+      { v: 'web-engines', label: '网络搜索引擎' }
+    ];
     var searchDD = buildDropdown($('#s-searchbox'), {
       block: true,
-      items: [{ v: 'exa-free', label: 'Exa（免费无密钥）' }, { v: 'exa-key', label: 'Exa API Key' }, { v: 'ddg', label: 'DuckDuckGo（免费无密钥）' }],
+      items: SEARCH_CHANNELS,
       get: function () { return pendingCfg ? (pendingCfg.searchProvider || 'exa-free') : 'exa-free'; },
-      set: function (v) { pendingCfg.searchProvider = v; }
+      set: function (v) { pendingCfg.searchProvider = v; updateSearchChannelUI(); }
     });
+    function renderEngineChips() {
+      var sel = pendingCfg.selectedEngines || [];
+      var h = SEARCH_ENGINES.map(function (e) {
+        return '<span class="aa-chip' + (sel.indexOf(e.id) !== -1 ? ' on' : '') + '" data-eng="' + e.id + '">' + e.name + '</span>';
+      }).join('');
+      var customs = pendingCfg.customEngines || [];
+      for (var i = 0; i < customs.length; i++) {
+        h += '<span class="aa-chip' + (sel.indexOf(customs[i].id) !== -1 ? ' on' : '') + '" data-eng="' + esc(customs[i].id) + '">' +
+          esc(customs[i].name) + '<span class="x" data-rmce="' + i + '">✕</span></span>';
+      }
+      $('#s-engines').innerHTML = h;
+    }
+    function updateSearchChannelUI() {
+      if (!pendingCfg) return;
+      var p = pendingCfg.searchProvider || 'exa-free';
+      $('#s-exa-wrap').style.display = p === 'exa-key' ? '' : 'none';
+      $('#s-any-wrap').style.display = p === 'anysearch-key' ? '' : 'none';
+      $('#s-webengines').style.display = p === 'web-engines' ? '' : 'none';
+      if (p === 'web-engines') renderEngineChips();
+    }
+    /* ============ 拓展管理 ============ */
+    var OWN_HEAD_BTNS = ['aa-menu', 'aa-newtop', 'aa-setting', 'aa-close'];
+    var KNOWN_EXTS = [
+      { id: 'ws', name: '文件与工作区', btn: 'aa-wsbtn', root: 'aa-ws', dataKeys: ['aiwebassist_ws_files'] },
+      { id: 'sc', name: 'AI 写脚本',   btn: 'aa-scbtn', root: 'aa-sc', dataKeys: ['aiwebassist_sc_scripts'] },
+      { id: 'ct', name: '自定义工具',  btn: 'aa-ctbtn', root: 'aa-ct', dataKeys: ['aiwebassist_ct_tools'] }
+    ];
+    var _extLayoutBusy = false, _headIds = '', _clearArm = null;
+    function headIds() {
+      return Array.prototype.map.call($('#aa-head').querySelectorAll('.aa-ib'), function (b) { return b.id; }).join(',');
+    }
+    function discoverExts() {
+      var head = $('#aa-head'), res = [];
+      for (var i = 0; i < KNOWN_EXTS.length; i++) {
+        var k = KNOWN_EXTS[i];
+        if ($('#' + k.btn) || $('#' + k.root)) res.push(Object.assign({}, k));
+      }
+      var btns = head.querySelectorAll('.aa-ib');
+      for (var j = 0; j < btns.length; j++) {
+        var b = btns[j];
+        if (!b.id || OWN_HEAD_BTNS.indexOf(b.id) !== -1) continue;
+        var known = false;
+        for (var m = 0; m < res.length; m++) if (res[m].btn === b.id) { known = true; break; }
+        if (!known) res.push({ id: b.id, name: b.title || b.id, btn: b.id, root: '', dataKeys: [] });
+      }
+      return res;
+    }
+    function extMgrCfg() {
+      var cfg = getConfig();
+      if (!cfg.extMgr || typeof cfg.extMgr !== 'object') cfg.extMgr = { order: [], placement: {} };
+      if (!Array.isArray(cfg.extMgr.order)) cfg.extMgr.order = [];
+      if (!cfg.extMgr.placement || typeof cfg.extMgr.placement !== 'object') cfg.extMgr.placement = {};
+      return cfg;
+    }
+    function sortedExts() {
+      var em = extMgrCfg().extMgr, exts = discoverExts();
+      exts.sort(function (a, b) {
+        var ia = em.order.indexOf(a.id), ib = em.order.indexOf(b.id);
+        if (ia === -1) ia = 999; if (ib === -1) ib = 999;
+        return ia - ib;
+      });
+      return exts;
+    }
+    function applyExtLayout() {
+      if (_extLayoutBusy) return;
+      _extLayoutBusy = true;
+      try {
+        var em = extMgrCfg().extMgr, exts = sortedExts();
+        var head = $('#aa-head'), anchorBtn = $('#aa-newtop') || $('#aa-setting'), panel = $('#aa-panel');
+        var panewrap = setmask.querySelector('.aa-panewrap'), tabs = $('#s-tabs');
+        var activeTab = tabs.querySelector('.aa-navitem.active');
+        var activeKey = activeTab ? activeTab.getAttribute('data-tab') : '';
+        var oldTabs = setmask.querySelectorAll('[data-tab^="ext-"]');
+        for (var t = 0; t < oldTabs.length; t++) oldTabs[t].remove();
+        var oldPanes = setmask.querySelectorAll('[data-pane^="ext-"]');
+        for (var p = 0; p < oldPanes.length; p++) {
+          var op = oldPanes[p], er = op.querySelector('.aa-ext-embed');
+          if (er && panel) { er.classList.remove('open'); er.classList.remove('aa-ext-embed'); panel.appendChild(er); }
+          op.remove();
+        }
+        for (var i = 0; i < exts.length; i++) {
+          var e = exts[i], btn = $('#' + e.btn), root = e.root ? $('#' + e.root) : null;
+          var isTab = em.placement[e.id] === 'tab';
+          if (btn) {
+            btn.style.display = isTab ? 'none' : '';
+            if (!isTab) head.insertBefore(btn, anchorBtn);
+          }
+          if (isTab && root && panewrap) {
+            var tab = document.createElement('div');
+            tab.className = 'aa-navitem' + ('ext-' + e.id === activeKey ? ' active' : '');
+            tab.setAttribute('data-tab', 'ext-' + e.id);
+            tab.textContent = e.name;
+            tabs.appendChild(tab);
+            var pane = document.createElement('div');
+            pane.className = 'aa-tabpane' + ('ext-' + e.id === activeKey ? ' active' : '');
+            pane.setAttribute('data-pane', 'ext-' + e.id);
+            panewrap.appendChild(pane);
+            root.classList.add('aa-ext-embed');
+            root.classList.remove('open');
+            pane.appendChild(root);
+            if ('ext-' + e.id === activeKey) root.classList.add('open');
+          } else if (root && root.classList.contains('aa-ext-embed')) {
+            root.classList.remove('open'); root.classList.remove('aa-ext-embed');
+            panel.appendChild(root);
+          }
+        }
+        _headIds = headIds();
+      } finally { _extLayoutBusy = false; }
+    }
+    function renderExtMgr() {
+      var host = $('#s-extmgr');
+      if (!host) return;
+      var em = extMgrCfg().extMgr, exts = sortedExts();
+      if (!exts.length) { host.innerHTML = '<div class="aa-note" style="padding:12px 0">未检测到已安装的拓展</div>'; return; }
+      host.innerHTML = exts.map(function (e, i) {
+        var isTab = em.placement[e.id] === 'tab';
+        return '<div class="aa-extrow">' +
+          '<span class="aa-extname">' + esc(e.name) + '</span>' +
+          '<button data-act="pos" data-id="' + esc(e.id) + '" class="' + (isTab ? 'on' : '') + '">' + (isTab ? '设置标签' : '主界面') + '</button>' +
+          '<button data-act="up" data-id="' + esc(e.id) + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+          '<button data-act="down" data-id="' + esc(e.id) + '"' + (i === exts.length - 1 ? ' disabled' : '') + '>↓</button>' +
+          '<button data-act="clear" data-id="' + esc(e.id) + '" class="danger">清空</button>' +
+        '</div>';
+      }).join('') + '<div class="aa-note" style="margin-top:10px">顺序与位置即时生效；清空后刷新页面彻底生效</div>';
+    }
     /* 设置→工具：内置工具 + 附属脚本注册的外部工具，每个独立开关（关闭后不再注入给 AI） */
     function renderToolSwitches() {
       var tt = (pendingCfg && pendingCfg.toolToggles) || {};
@@ -3001,6 +3323,8 @@
       $('#s-key').value = pendingCfg.apiKey;
       $('#s-model').value = pendingCfg.model;
       $('#s-exa').value = pendingCfg.exaKey;
+      $('#s-anykey').value = pendingCfg.anysearchKey || '';
+      updateSearchChannelUI();
       renderModelChips(pendingCfg.models || []);
       $('#s-inject').className = 'aa-switch' + (pendingCfg.injectPage ? ' on' : '');
       $('#s-stream').className = 'aa-switch' + (pendingCfg.useStream ? ' on' : '');
@@ -3009,9 +3333,15 @@
       $('#s-budget').value = ctxParams(pendingCfg).budget;
       $('#s-compactat').value = ctxParams(pendingCfg).compactAt;
       $('#s-cremator').className = 'aa-switch' + (pendingCfg.cremator ? ' on' : '');
+      applyExtLayout();
+      renderExtMgr();
       setmask.classList.add('open');
     }
-    function closeSettings() { setmask.classList.remove('open'); }
+    function closeSettings() {
+      var embeds = setmask.querySelectorAll('.aa-ext-embed');
+      for (var i = 0; i < embeds.length; i++) embeds[i].classList.remove('open');
+      setmask.classList.remove('open');
+    }
     function saveSettings() {
       var budgetIn = parseTkInput($('#s-budget').value), compactIn = parseTkInput($('#s-compactat').value);
       if (isNaN(compactIn)) {
@@ -3030,6 +3360,10 @@
         injectPage: $('#s-inject').classList.contains('on'),
         searchProvider: pendingCfg.searchProvider || 'exa-free',
         exaKey: $('#s-exa').value.trim(),
+        anysearchKey: $('#s-anykey').value.trim(),
+        selectedEngines: pendingCfg.selectedEngines || ['baidu'],
+        customEngines: pendingCfg.customEngines || [],
+        extMgr: extMgrCfg().extMgr,
         useStream: $('#s-stream').classList.contains('on'),
         enableWebSearch: $('#s-websearch').classList.contains('on'),
         autoCompact: $('#s-compact').classList.contains('on'),
@@ -3108,16 +3442,104 @@
       if (!pendingCfg.toolToggles) pendingCfg.toolToggles = {};
       pendingCfg.toolToggles[k] = sw.classList.contains('on');
     });
-    // 设置分板块标签切换
+    // 设置分板块标签切换（含嵌入的拓展标签页）
     $('#s-tabs').addEventListener('click', function (e) {
       var tab = e.target.closest('[data-tab]');
       if (!tab) return;
       var key = tab.getAttribute('data-tab');
+      var embeds0 = setmask.querySelectorAll('.aa-ext-embed');
+      for (var ei = 0; ei < embeds0.length; ei++) embeds0[ei].classList.remove('open');
       Array.prototype.forEach.call(this.children, function (c) { c.classList.toggle('active', c === tab); });
       Array.prototype.forEach.call(setmask.querySelectorAll('.aa-tabpane'), function (p) {
-        p.classList.toggle('active', p.getAttribute('data-pane') === key);
+        var active = p.getAttribute('data-pane') === key;
+        p.classList.toggle('active', active);
+        if (active) {
+          var er = p.querySelector('.aa-ext-embed');
+          if (er) er.classList.add('open');
+        }
       });
     });
+    // 搜索渠道：预制/自定义搜索引擎多选
+    $('#s-engines').addEventListener('click', function (e) {
+      var rm = e.target.getAttribute('data-rmce');
+      if (rm != null) {
+        var customs = pendingCfg.customEngines || [];
+        var removed = customs.splice(+rm, 1)[0];
+        if (removed) {
+          pendingCfg.selectedEngines = (pendingCfg.selectedEngines || []).filter(function (id) { return id !== removed.id; });
+        }
+        renderEngineChips();
+        return;
+      }
+      var chip = e.target.closest('[data-eng]');
+      if (!chip) return;
+      var id = chip.getAttribute('data-eng');
+      if (!pendingCfg.selectedEngines) pendingCfg.selectedEngines = [];
+      var idx = pendingCfg.selectedEngines.indexOf(id);
+      if (idx === -1) pendingCfg.selectedEngines.push(id); else pendingCfg.selectedEngines.splice(idx, 1);
+      renderEngineChips();
+    });
+    $('#s-ce-add').addEventListener('click', function () {
+      var name = $('#s-ce-name').value.trim(), url = $('#s-ce-url').value.trim();
+      if (!name || !url || !/^https?:\/\//i.test(url)) { toastMsg('请填写引擎名称与以 http(s):// 开头的地址'); return; }
+      if (!pendingCfg.customEngines) pendingCfg.customEngines = [];
+      if (!pendingCfg.selectedEngines) pendingCfg.selectedEngines = [];
+      var id = 'ce_' + Date.now().toString(36);
+      pendingCfg.customEngines.push({ id: id, name: name, url: url });
+      pendingCfg.selectedEngines.push(id);
+      $('#s-ce-name').value = ''; $('#s-ce-url').value = '';
+      renderEngineChips();
+      toastMsg('已添加自定义搜索引擎：' + name);
+    });
+    // 拓展管理：位置切换、顺序调整、清空数据（二次确认）
+    $('#s-extmgr').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-act]');
+      if (!b || b.disabled) return;
+      var act = b.getAttribute('data-act'), id = b.getAttribute('data-id');
+      var cfg = extMgrCfg(), em = cfg.extMgr, exts = sortedExts();
+      var idx = -1;
+      for (var i = 0; i < exts.length; i++) if (exts[i].id === id) idx = i;
+      if (idx < 0) return;
+      if (act === 'pos') {
+        em.placement[id] = em.placement[id] === 'tab' ? 'head' : 'tab';
+      } else if (act === 'up' || act === 'down') {
+        var ni = idx + (act === 'up' ? -1 : 1);
+        if (ni < 0 || ni >= exts.length) return;
+        var order = exts.map(function (x) { return x.id; });
+        var tmp = order[idx]; order[idx] = order[ni]; order[ni] = tmp;
+        em.order = order;
+      } else if (act === 'clear') {
+        if (_clearArm !== id) {
+          _clearArm = id;
+          b.textContent = '确认清空'; b.classList.add('on');
+          setTimeout(function () { _clearArm = null; renderExtMgr(); }, 3000);
+          return;
+        }
+        _clearArm = null;
+        var keys = exts[idx].dataKeys || [];
+        for (var k = 0; k < keys.length; k++) {
+          try { if (typeof GM_deleteValue === 'function') GM_deleteValue(keys[k]); } catch (e1) {}
+          try { if (typeof GM_getValue === 'function' && GM_getValue(keys[k], null) !== null && typeof GM_setValue === 'function') GM_setValue(keys[k], null); } catch (e2) {}
+          try { W.localStorage.removeItem(keys[k]); } catch (e3) {}
+        }
+        toastMsg('已清空「' + exts[idx].name + '」数据，刷新页面后生效');
+        return;
+      }
+      saveConfig(cfg);
+      applyExtLayout();
+      renderExtMgr();
+    });
+    // 附属脚本注入按钮后自动应用拓展布局
+    _headIds = headIds();
+    try {
+      new MutationObserver(function () {
+        var ids = headIds();
+        if (ids === _headIds) return;
+        _headIds = ids;
+        applyExtLayout();
+        if (setmask.classList.contains('open')) renderExtMgr();
+      }).observe($('#aa-head'), { childList: true });
+    } catch (e) {}
     $('#s-resetpos').addEventListener('click', function () { resetPos(); toastMsg('悬浮球位置已重置'); });
 
     /* ============ 其余事件 ============ */
@@ -3149,7 +3571,7 @@
       if (!plusBox.contains(e.target)) plusBox.classList.remove('open');
       closeAllDropdowns();
     });
-    $('#aa-new').addEventListener('click', function () {
+    $('#aa-newtop').addEventListener('click', function () {
       var c = newConversation();
       conversations.unshift(c); currentId = c.id; persist();
       renderMessages(); renderConvList(); drawer.classList.remove('open');
