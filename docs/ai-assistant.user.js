@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.2
+// @version      2.7.3
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 免费 Exa 搜索 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -38,6 +38,7 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.7.3：上下文阈值输入支持 161k / 161ktk 等简写并显式显示生效阈值——此前输入框为 number 类型，填「161k」会被浏览器清空并在保存时静默回退到 16000，导致误以为设了 161k 却很早压缩；顶栏用量同步显示当前压缩阈值，便于核对；压缩触发与模型窗口无关，只取决于本地 compactAt
  * - v2.7.2：悬浮球出格自动回归——每次加载页面（及窗口尺寸变化）检测悬浮球是否完整在视口内，若因跨分辨率/跨设备同步坐标导致出格，自动夹回最近的屏幕边缘内部并写回持久化坐标
  * - v2.7.1：外部工具支持即时注销与设置页热刷新——新增 unregisterTool(name)，registerTool / unregisterTool 派发 aa-tools-updated 事件，设置页打开时自动刷新工具开关列表（配套「自定义工具拓展」：AI 可创建/编辑/删除工具，新增后立即生效无需刷新页面）
  * - v2.6.1：开放外部工具注册接口——附属脚本可通过 window.AIAssistant.registerTool(def, exec, meta) 注入自定义工具（自动进入工具列表 / 设置→工具开关页 / 执行与展示链路，工具结果含 images 字段自动走多模态、含 wsFile 字段自动渲染文件卡片）；暴露 captureScreenshot 长截图能力供附属脚本复用；UI 就绪后派发 aa:ready 事件（配套「文件与工作区拓展」附属脚本：持久化工作区 + 文本/Office/图片读写工具 + 用户上传下载查看）
@@ -101,6 +102,16 @@
     var minBudget = Math.ceil(compactAt / 0.8); // 阈值为预算的 80%，留出生成空间
     if (budget < minBudget) budget = Math.min(minBudget, 999999);
     return { budget: budget, compactAt: compactAt };
+  }
+  /* 解析上下文数值输入：支持 161000 / 161k / 161ktk / 161K 等写法，返回 token 数或 NaN */
+  function parseTkInput(v) {
+    var s = String(v == null ? '' : v).trim().toLowerCase().replace(/[\s,_]/g, '');
+    if (!s) return NaN;
+    var m = /^(\d+(?:\.\d+)?)(k|kt|ktk|tk|ttk)?$/.exec(s);
+    if (!m) return NaN;
+    var n = parseFloat(m[1]);
+    if (m[2]) n *= 1000;
+    return Math.round(n);
   }
 
   /* 主题配色：参考 hxtx-hi/Genshin-Wiki-Beautify 的配色方案 */
@@ -1648,7 +1659,7 @@
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="context">' +
                   '<div class="aa-row"><span>上下文压缩</span><button class="aa-switch" id="s-compact"><span class="aa-knob"></span></button></div>' +
-                  '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="number" inputmode="numeric" min="4000" max="999999" step="1000"></label><label>压缩触发阈值（token）<input id="s-compactat" type="number" inputmode="numeric" min="2000" max="999999" step="1000"></label></div>' +
+                  '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="text" inputmode="numeric" placeholder="如 201000 或 201k"></label><label>压缩触发阈值（token）<input id="s-compactat" type="text" inputmode="numeric" placeholder="如 161000 或 161k"></label></div>' +
                   '<div class="aa-row" style="border-bottom:0"><span>记忆焚化工</span><button class="aa-switch" id="s-cremator"><span class="aa-knob"></span></button></div>' +
                 '</div>' +
               '</div>' +
@@ -1676,11 +1687,14 @@
       set: function (v) { var cfg = getConfig(); cfg.thinkDepth = v; saveConfig(cfg); }
     });
 
-    /* 顶栏显示本次请求上下文 token 用量（估算） */
+    /* 顶栏显示本次请求上下文 token 用量（估算）+ 当前生效的压缩触发阈值 */
     function updateCtxDisplay(tokens) {
       var el = $('#aa-ctx');
       if (!el || !tokens) return;
-      el.textContent = tokens >= 1000 ? '≈' + (tokens / 1000).toFixed(1) + 'k tk' : '≈' + tokens + ' tk';
+      function fmt(n) { return n >= 1000 ? (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1) + 'k' : String(n); }
+      var cp = ctxParams(getConfig());
+      el.textContent = '≈' + fmt(tokens) + '/' + fmt(cp.compactAt);
+      el.title = '本次请求上下文用量（估算）/ 压缩触发阈值（设置→上下文可修改）';
     }
 
     function toastMsg(t) {
@@ -2999,6 +3013,12 @@
     }
     function closeSettings() { setmask.classList.remove('open'); }
     function saveSettings() {
+      var budgetIn = parseTkInput($('#s-budget').value), compactIn = parseTkInput($('#s-compactat').value);
+      if (isNaN(compactIn)) {
+        toastMsg('压缩触发阈值格式无效，可填 161000 或 161k');
+        return;
+      }
+      if (isNaN(budgetIn)) budgetIn = Math.ceil(compactIn / 0.8); // 预算留空则按阈值自动推导
       var cfg = {
         preset: pendingCfg.preset || 'deepseek',
         baseURL: $('#s-base').value.trim() || DEFAULT_CONFIG.baseURL,
@@ -3013,8 +3033,8 @@
         useStream: $('#s-stream').classList.contains('on'),
         enableWebSearch: $('#s-websearch').classList.contains('on'),
         autoCompact: $('#s-compact').classList.contains('on'),
-        ctxBudget: Math.round(+$('#s-budget').value) || 24000,
-        compactAt: Math.round(+$('#s-compactat').value) || 16000,
+        ctxBudget: parseTkInput($('#s-budget').value),
+        compactAt: parseTkInput($('#s-compactat').value),
         cremator: $('#s-cremator').classList.contains('on'),
         toolToggles: pendingCfg.toolToggles || {},
         theme: pendingCfg.theme || 'teyvat'
