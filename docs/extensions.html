@@ -331,7 +331,7 @@ footer .links{margin-bottom:8px}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7M9 11h5"/></svg>
   </div>
   <div class="ext-body">
-    <h3>Bwiki 拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.0</span></h3>
+    <h3>Bwiki 拓展 <span class="ext-badge new">NEW</span> <span class="ext-badge">v1.0.1</span></h3>
     <p>让 AI 回答游戏问题时优先查 BWIKI：只注册一个 <code>Bwiki</code> 工具，支持中文/英文游戏名或游戏代号定位，检索词条名、概述与词条链接；关键词命中词条名时自动跳转并返回词条页正文。AI 在游戏相关问题上优先相信 Wiki，减少对通用搜索引擎的依赖。</p>
     <div class="ext-tags">
       <span class="ext-tag">游戏问题优先 Wiki</span>
@@ -408,7 +408,7 @@ footer .links{margin-bottom:8px}
     <li><strong>何时调用</strong> — 问到任何游戏相关问题（原神剧情、角色设定、攻略、数值、活动、任务等）时，AI 必须先调用 <code>Bwiki</code> 并以 Wiki 内容为准，优先相信 Wiki，避免用 Exa / AnySearch / Bing 等通用搜索结果覆盖 Wiki 记载</li>
     <li><strong>gamename</strong> — 游戏名，支持中文或英文（如「原神」「Genshin Impact」「崩坏：星穹铁道」）；通过 Bwiki 总站游戏目录精确匹配，未命中则用主站搜索结果的第一个游戏代号</li>
     <li><strong>gameid</strong> — 游戏代号（如原神 <code>ys</code>、崩坏：星穹铁道 <code>sr</code>、明日方舟 <code>arknights</code>）；与 gamename 二选一必填，已知代号时优先使用</li>
-    <li><strong>search</strong> — 检索关键词或词条名，必填；请求 <code>https://searchwiki.biligame.com/&lt;gameid&gt;/index.php?search=关键词&amp;go=前往</code></li>
+    <li><strong>search</strong> — 检索关键词或词条名，必填；请求 <code>https://searchwiki.biligame.com/&lt;gameid&gt;/index.php?search=关键词&amp;go=前往</code>。<br><strong>搜索词规范</strong> — 严禁「最新」「最新版本」「最新剧情」「最新主线」等模糊词（易命中标题叫最新实为老词条的内容）；用官方标准词条名命中词条名或正文，如原神主线叫「魔神任务」，应搜「魔神任务」或从结果判断最新章节，需要时间写具体年月如「2026-12」「2026年11月-魔神任务」</li>
     <li><strong>返回结果</strong> — 若搜索页自动跳转到词条页（关键词即词条名），返回跳转后的词条页正文；否则返回搜索结果页的相关词条名、概述与词条链接</li>
   </ul>
   <p style="margin-top:14px;font-size:.85rem;color:var(--text2);line-height:1.6">
