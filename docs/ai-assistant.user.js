@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.8.0
+// @version      2.8.1
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,9 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.8.1：修复百度/百度百科/搜狗微信返回空结果——百度改按移动版 h3 解析并放行 m.baidu.com 结果跳转外链、
+ *        百度百科 302 词条页改按标题+meta 描述直达解析、搜狗微信补 Referer 并给空页面明确错误与自动回退；
+ *        source 现可指定任意已启用的搜索渠道或引擎，web_search 描述与 source 参数说明动态列出已开启渠道/引擎及 ID
  * - v2.8.0：上下文压缩改为「原文照常显示 + 压缩边界一条细线写已压缩上下文」——不再把旧消息替换成摘要卡，
  *        对话界面完整保留原文，仅以 compactCut 标记边界；压缩摘要请求与继续生成请求并发发出，不再等待压缩完成；
  *        设置→上下文新增「最近多少 % 上下文不压缩」（按 token 占比保护尾部）
@@ -282,7 +285,7 @@
         var req = GM_xmlhttpRequest({
           method: opts.method || 'GET', url: opts.url,
           headers: opts.headers || {}, data: opts.data, timeout: opts.timeout || 90000,
-          onload: function (r) { resolve({ status: r.status, text: r.responseText, headers: r.responseHeaders || '' }); },
+          onload: function (r) { resolve({ status: r.status, text: r.responseText, headers: r.responseHeaders || '', finalUrl: r.finalUrl || '' }); },
           onerror: function () { reject(new Error('网络错误')); },
           ontimeout: function () { reject(new Error('请求超时')); }
         });
@@ -291,7 +294,7 @@
         }
       } else {
         fetch(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.data, signal: opts.signal })
-          .then(function (r) { return r.text().then(function (t) { resolve({ status: r.status, text: t, headers: '' }); }); })
+          .then(function (r) { return r.text().then(function (t) { resolve({ status: r.status, text: t, headers: '', finalUrl: r.url || '' }); }); })
           .catch(function (e) { reject(e); });
       }
     });
@@ -537,7 +540,7 @@
     try { return new URL(href, base).href; } catch (e) { return ''; }
   }
   function cleanTxt(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
-  function parseEngineHtml(html, eng, limit) {
+  function parseEngineHtml(html, eng, limit, finalUrl) {
     var base = eng.url.replace(/\{q\}/g, 'test');
     var doc = new DOMParser().parseFromString(html, 'text/html');
     var out = [], seen = {};
@@ -548,8 +551,35 @@
       if (url) seen[url] = 1;
       out.push({ title: title, url: url || '', snippet: snippet });
     }
+    // 百度移动版：结果标题在 h3，真实跳转链接为 m.baidu.com/baidu.php?url= 或 /from=，
+    // PC 版选择器 #content_left .result 在移动 UA 下命中 0，故单独按 h3 解析并允许百度跳转外链
+    if (eng.id === 'baidu') {
+      var hs = doc.querySelectorAll('h3');
+      for (var bi = 0; bi < hs.length && out.length < limit; bi++) {
+        var h3 = hs[bi], title3 = cleanTxt(h3.textContent);
+        if (!title3) continue;
+        // 向上找既含链接、又含摘要的结果卡片（摘要容器文本明显长于标题）
+        var box = h3.parentElement, snBox = null;
+        for (var lv = 0; lv < 6 && box; lv++) {
+          if (!snBox && cleanTxt(box.textContent).length > title3.length + 20) snBox = box;
+          if (snBox && box.querySelector('a[href]')) break;
+          box = box.parentElement;
+        }
+        var a3 = (h3.querySelector('a[href]') || (h3.parentElement && h3.parentElement.tagName === 'A' ? h3.parentElement : null) ||
+                 (box && box.querySelector('a[href*="baidu.php"], a[href*="/from="], a[href^="http"]')));
+        var href3 = a3 ? absUrl(a3.getAttribute('href'), base) : '';
+        if (href3) {
+          var h3host = '';
+          try { h3host = new URL(href3).hostname; } catch (e5) {}
+          if (h3host === 'm.baidu.com' && !/\/baidu\.php|\/from=/.test(href3)) href3 = '';
+        }
+        var snSource = snBox || box;
+        var sn3 = snSource ? cleanTxt(snSource.textContent).replace(title3, '').trim().slice(0, 400) : '';
+        push(title3, href3, sn3);
+      }
+    }
     var sel = ENGINE_SELECTORS[eng.id];
-    if (sel) {
+    if (sel && out.length < limit) {
       var nodes = doc.querySelectorAll(sel);
       for (var i = 0; i < nodes.length && out.length < limit; i++) {
         var n = nodes[i];
@@ -573,12 +603,22 @@
         if (t.length < 4) continue;
         var host = '';
         try { host = new URL(u).hostname; } catch (e2) {}
-        if (host && (host === selfHost || /(?:^|\.)(?:baidu|google|bing|sogou|youdao|microsoft|w3\.org)\.(?:com|cn|net)$/.test(host))) continue;
+        // 百度结果跳转链接 m.baidu.com/baidu.php?url= 或 /from= 视为有效结果外链
+        var baiduJump = eng.id === 'baidu' && host === 'm.baidu.com' && /\/baidu\.php|\/from=/.test(u);
+        if (!baiduJump && host && (host === selfHost || /(?:^|\.)(?:baidu|google|bing|sogou|youdao|microsoft|w3\.org)\.(?:com|cn|net)$/.test(host))) continue;
         if (/^(?:登录|注册|帮助|关于|隐私|设置|更多|首页|返回)/.test(t)) continue;
         var par = a2.parentElement;
         var snip = par ? cleanTxt(par.textContent).replace(t, '').trim().slice(0, 400) : '';
         push(t, u, snip);
       }
+    }
+    // 词条直达：百度百科 search/word 会 302 到 wapbaike 词条页，没有结果列表，
+    // 从 <title> 与 meta description 构造单条结果，链接取最终跳转地址
+    if (!out.length && eng.id === 'baike') {
+      var mt = doc.querySelector('meta[name="description"]');
+      var bdesc = mt ? cleanTxt(mt.getAttribute('content')) : '';
+      var btitle = cleanTxt(doc.title || '').replace(/_百度百科\s*$/, '');
+      if (btitle || bdesc) push(btitle, finalUrl || doc.URL || base, bdesc);
     }
     return out.slice(0, limit);
   }
@@ -607,13 +647,15 @@
     var url = eng.url.indexOf('{q}') !== -1
       ? eng.url.replace(/\{q\}/g, encodeURIComponent(query))
       : eng.url + (eng.url.indexOf('?') === -1 ? '?' : '&') + 'q=' + encodeURIComponent(query);
+    var headers = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' };
+    if (eng.id === 'sogou_weixin') headers['Referer'] = 'https://weixin.sogou.com/';
     return httpRequest({
-      method: 'GET', url: url,
-      headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' }
+      method: 'GET', url: url, headers: headers
     }).then(function (r) {
       if (r.status && r.status >= 400) throw new Error('HTTP ' + r.status);
-      var results = parseEngineHtml(r.text, eng, Math.max(1, Math.min(20, parseInt(numResults, 10) || 5)));
-      if (!results.length) return JSON.stringify({ success: false, error: eng.name + ' 未返回可解析的搜索结果' });
+      if (!r.text || !r.text.trim()) throw new Error('返回空页面（可能被反爬拦截，请换用其他渠道）');
+      var results = parseEngineHtml(r.text, eng, Math.max(1, Math.min(20, parseInt(numResults, 10) || 5)), r.finalUrl);
+      if (!results.length) return JSON.stringify({ success: false, error: eng.name + ' 未返回可解析的搜索结果（页面结构可能已变化或被拦截）' });
       return JSON.stringify({ success: true, provider: eng.name, source: eng.id, query: query, results: results });
     }).catch(function (e) { return JSON.stringify({ success: false, error: eng.name + ' 搜索失败：' + e.message }); });
   }
@@ -643,17 +685,36 @@
     }
     return out;
   }
+  function pickChannel(source, cfg) {
+    var q = String(source || '').trim().toLowerCase();
+    if (!q) return null;
+    for (var i = 0; i < CHANNEL_DEFS.length; i++) {
+      if (CHANNEL_DEFS[i].id.toLowerCase() === q || CHANNEL_DEFS[i].label.toLowerCase() === q) return CHANNEL_DEFS[i].id;
+    }
+    for (var j = 0; j < CHANNEL_DEFS.length; j++) {
+      if (CHANNEL_DEFS[j].id.toLowerCase().indexOf(q) !== -1 || CHANNEL_DEFS[j].label.toLowerCase().indexOf(q) !== -1) return CHANNEL_DEFS[j].id;
+    }
+    return null;
+  }
   function webSearchDescription(cfg) {
     var chs = activeChannels(cfg);
-    var s = '联网搜索互联网，返回相关网页标题、链接与摘要。当前按优先级启用的搜索渠道：' +
-      (chs.map(function (c, i) { return (i + 1) + '. ' + channelName(c); }).join(' → ') || 'Exa（免费无密钥）') + '。';
+    var s = '联网搜索互联网，返回相关网页标题、链接与摘要。当前按优先级启用的搜索渠道（source 可填渠道 ID 或名称直接指定）：' +
+      (chs.map(function (c, i) { return (i + 1) + '. ' + channelName(c) + '(' + c + ')'; }).join(' → ') || 'Exa（免费无密钥）(exa-free)') + '。';
     if (chs.indexOf('web-engines') !== -1) {
       var en = selectedEngineList(cfg);
       s += ' 网络搜索引擎按优先级启用的来源：' +
         (en.map(function (e, i) { return (i + 1) + '. ' + e.name + '(' + e.id + ')'; }).join('、') || '百度(baidu)') +
-        '；可用 source 参数指定具体来源，未指定则按优先级顺序尝试。';
-    } else s += ' 未指定来源时按渠道优先级依次尝试。';
+        '；source 也可直接填上述引擎名称或 ID，未指定 source 则按渠道优先级顺序尝试，失败自动回退下一渠道。';
+    } else s += ' 未指定 source 时按渠道优先级依次尝试，失败自动回退下一渠道。';
     return s;
+  }
+  function sourceParamDescription(cfg) {
+    var chs = activeChannels(cfg);
+    var parts = chs.map(function (c) { return channelName(c) + '(' + c + ')'; });
+    if (chs.indexOf('web-engines') !== -1) {
+      parts = parts.concat(selectedEngineList(cfg).map(function (e) { return e.name + '(' + e.id + ')'; }));
+    }
+    return '可选：指定搜索渠道或搜索引擎（填名称或 ID）：' + (parts.join('、') || 'exa-free') + '；不填则按渠道优先级依次尝试。';
   }
   function runChannel(ch, query, numResults, source, cfg) {
     if (ch === 'anysearch') return anySearch(query, numResults, '');
@@ -667,20 +728,29 @@
     var cfg = getConfig();
     var chs = activeChannels(cfg);
     if (!chs.length) return Promise.resolve(JSON.stringify({ success: false, error: '未启用任何搜索渠道' }));
-    var forced = null;
+    var forced = null, forcedCh = null;
     if (source && String(source).trim()) {
       forced = pickEngine(source, cfg);
-      if (!forced) {
-        var avail = selectedEngineList(cfg).map(function (e) { return e.name + '(' + e.id + ')'; }).join('、');
-        return Promise.resolve(JSON.stringify({ success: false, error: '未知搜索来源：' + source, available: avail }));
+      if (forced) forcedCh = 'web-engines';
+      else {
+        forcedCh = pickChannel(source, cfg);
+        if (!forcedCh) {
+          var availC = chs.map(function (c) { return channelName(c) + '(' + c + ')'; }).join('、');
+          var availE = selectedEngineList(cfg).map(function (e) { return e.name + '(' + e.id + ')'; }).join('、');
+          return Promise.resolve(JSON.stringify({ success: false, error: '未知搜索来源：' + source, availableChannels: availC, availableEngines: availE }));
+        }
+      }
+      if (chs.indexOf(forcedCh) === -1) {
+        return Promise.resolve(JSON.stringify({ success: false, error: '指定来源未启用：' + (forced ? forced.name : channelName(forcedCh)), availableChannels: chs.map(channelName).join('、') }));
       }
     }
-    var order = (forced && chs.indexOf('web-engines') !== -1) ? ['web-engines'] : chs;
+    var order = forcedCh ? [forcedCh] : chs;
+    var engSrc = forced ? forced.id : (forcedCh === 'web-engines' ? '' : source);
     var errors = [];
     function step(i) {
       if (i >= order.length) return Promise.resolve(JSON.stringify({ success: false, error: '全部搜索渠道失败：' + errors.join('；') }));
       var ch = order[i];
-      return runChannel(ch, query, numResults, forced ? forced.id : source, cfg).then(function (txt) {
+      return runChannel(ch, query, numResults, engSrc, cfg).then(function (txt) {
         var d;
         try { d = JSON.parse(txt); } catch (e) { d = { success: true, results: txt }; }
         var hasData = d && Array.isArray(d.results) ? d.results.length > 0 : String((d && d.results) || '').trim().length > 0;
@@ -744,7 +814,7 @@
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: '搜索关键词或自然语言查询' },
         numResults: { type: 'number', description: '结果数量，默认 5' },
-        source: { type: 'string', description: '可选：指定搜索来源（网络搜索引擎渠道下可填具体引擎名称或 ID）' }
+        source: { type: 'string', description: '可选：指定搜索渠道或搜索引擎（名称或 ID），不填则按渠道优先级依次尝试' }
       }, required: ['query'] }
     } }
   ];
@@ -824,10 +894,14 @@
       if (tt[n] === false) return false;
       return !(n === 'web_search' && cfg.enableWebSearch === false);
     });
-    // web_search 描述随当前渠道动态生成，便于 AI 了解可用来源
+    // web_search 描述与 source 参数说明随当前渠道动态生成，便于 AI 了解已开启的渠道与来源
     for (var wi = 0; wi < list.length; wi++) {
       if (list[wi].function.name === 'web_search') {
-        list[wi] = { type: 'function', function: Object.assign({}, list[wi].function, { description: webSearchDescription(cfg) }) };
+        var wf = Object.assign({}, list[wi].function, { description: webSearchDescription(cfg) });
+        wf.parameters = Object.assign({}, wf.parameters, {
+          properties: Object.assign({}, wf.parameters.properties, { source: { type: 'string', description: sourceParamDescription(cfg) } })
+        });
+        list[wi] = { type: 'function', function: wf };
       }
     }
     if (cfg.cremator && tt.necromancy !== false) list = list.concat([NECRO_TOOL]);
@@ -1920,7 +1994,7 @@
                     '<div class="aa-field" style="margin-top:10px"><label>自定义搜索引擎</label>' +
                       '<div class="aa-ce-add"><input id="s-ce-name" placeholder="名称"><input id="s-ce-url" placeholder="https://…/s?q={q}"><button id="s-ce-add">添加</button></div>' +
                     '</div>' +
-                    '<div class="aa-note">通过网页获取搜索结果作为工具结果，可多选添加，由 AI 用 source 指定具体来源</div>' +
+                    '<div class="aa-note">通过网页获取搜索结果，可多选添加；AI 可用 source 指定任意已启用的搜索渠道或引擎</div>' +
                   '</div>' +
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="context">' +
