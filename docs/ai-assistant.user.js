@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.8.2
+// @version      2.8.3
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,9 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.8.3：修复搜狗微信返回空结果——旧入口 weixin.sogou.com/weixin?type=2 返回 0 字节，
+ *        改用移动版 m.sogou.com/iweixin?tab=weixin_vertical&query={q}（tab 参数必需，其余 s_from/sourceid/sessiontime 可省），
+ *        按 article.result-card 解析标题、摘要、公众号与日期，可拿到 50~60 条真实结果
  * - v2.8.2：修复 AnySearch（免费/带 Key）返回空结果——真实响应结构为 {code:0,data:{results:[...]}}，
  *        旧版读取顶层 d.results 导致始终解析出 0 条；改为优先读 d.data.results 并兼容顶层，摘要字段兼容 content/text
  * - v2.8.1：修复百度/百度百科/搜狗微信返回空结果——百度改按移动版 h3 解析并放行 m.baidu.com 结果跳转外链、
@@ -495,7 +498,7 @@
     { id: 'baidu',        name: '百度',     url: 'https://www.baidu.com/s?wd={q}' },
     { id: 'google',       name: '谷歌',     url: 'https://www.google.com/search?q={q}' },
     { id: 'bing',         name: '必应',     url: 'https://www.bing.com/search?q={q}' },
-    { id: 'sogou_weixin', name: '搜狗微信', url: 'https://weixin.sogou.com/weixin?type=2&query={q}' },
+    { id: 'sogou_weixin', name: '搜狗微信', url: 'https://m.sogou.com/iweixin?tab=weixin_vertical&query={q}' },
     { id: 'youdao',       name: '有道词典', url: 'https://dict.youdao.com/result?word={q}&lang=en' },
     { id: 'baike',        name: '百度百科', url: 'https://baike.baidu.com/search/word?word={q}' },
     { id: 'bing_en',      name: '必应国际', url: 'https://www.bing.com/search?q={q}&setlang=en-US&cc=US' }
@@ -505,7 +508,7 @@
     google:       'div.MjjYud, div.g, div.tF2Cxc',
     bing:         'li.b_algo',
     bing_en:      'li.b_algo',
-    sogou_weixin: '.news-list li, .txt-box',
+    sogou_weixin: 'article.result-card',
     youdao:       '.trans-container, #phrsListTab, .trans-wrapper',
     baike:        '.search-result-item, .result-item, .para, .lemma-summary'
   };
@@ -578,6 +581,24 @@
         var snSource = snBox || box;
         var sn3 = snSource ? cleanTxt(snSource.textContent).replace(title3, '').trim().slice(0, 400) : '';
         push(title3, href3, sn3);
+      }
+    }
+    // 搜狗微信移动版（m.sogou.com/iweixin?tab=weixin_vertical）：结果卡片为 article.result-card，
+    // 标题在 a[data-log*="title"]，摘要 p.text-yb-summary，公众号与日期在 a[data-log*="source"] 的 .text-yb-caption
+    if (eng.id === 'sogou_weixin') {
+      var cards = doc.querySelectorAll('article.result-card');
+      for (var si = 0; si < cards.length && out.length < limit; si++) {
+        var card = cards[si];
+        var ta = card.querySelector('a[data-log*="title"], a.text-yb-h2, a[href*="mp.weixin.qq.com"]');
+        var stitle = ta ? cleanTxt(ta.textContent) : '';
+        var surl = ta ? absUrl(ta.getAttribute('href'), base) : '';
+        var sp = card.querySelector('p.text-yb-summary, .text-yb-summary');
+        var ssum = sp ? cleanTxt(sp.textContent) : '';
+        var srca = card.querySelector('a[data-log*="source"]');
+        var caps = srca ? Array.prototype.map.call(srca.querySelectorAll('.text-yb-caption'), function (c) { return cleanTxt(c.textContent); }).filter(Boolean) : [];
+        var meta = caps.join(' · ');
+        var full = meta ? (meta + '｜' + ssum) : ssum;
+        if (stitle || full) push(stitle, surl, full);
       }
     }
     var sel = ENGINE_SELECTORS[eng.id];
@@ -656,7 +677,7 @@
       ? eng.url.replace(/\{q\}/g, encodeURIComponent(query))
       : eng.url + (eng.url.indexOf('?') === -1 ? '?' : '&') + 'q=' + encodeURIComponent(query);
     var headers = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' };
-    if (eng.id === 'sogou_weixin') headers['Referer'] = 'https://weixin.sogou.com/';
+    if (eng.id === 'sogou_weixin') headers['Referer'] = 'https://m.sogou.com/';
     return httpRequest({
       method: 'GET', url: url, headers: headers
     }).then(function (r) {
