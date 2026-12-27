@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.8.3
+// @version      2.8.4
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,8 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.8.4：系统提示词加入每次提问实时生成的本地时间（含星期与 UTC 时区偏移），
+ *        并提示 AI 涉及今天/昨天/本周/今年等相对时间或时效性信息时以此为准，不再凭训练记忆猜测日期
  * - v2.8.3：修复搜狗微信返回空结果——旧入口 weixin.sogou.com/weixin?type=2 返回 0 字节，
  *        改用移动版 m.sogou.com/iweixin?tab=weixin_vertical&query={q}（tab 参数必需，其余 s_from/sourceid/sessiontime 可省），
  *        按 article.result-card 解析标题、摘要、公众号与日期，可拿到 50~60 条真实结果
@@ -2754,7 +2756,17 @@
         if (het.meta && het.meta.systemHint && het.def && het.def.function &&
             tt[het.def.function.name] !== false) sys += '\n' + het.meta.systemHint;
       }
-      sys += '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title;
+      // 每次构建消息都取实时本地时间，便于 AI 正确理解「今天/昨天/今年」等相对时间与时效性内容
+      var now = new Date();
+      var pad2 = function (n) { return n < 10 ? '0' + n : String(n); };
+      var off = -now.getTimezoneOffset();
+      var tz = 'UTC' + (off >= 0 ? '+' : '-') + pad2(Math.floor(Math.abs(off) / 60)) + ':' + pad2(Math.abs(off) % 60);
+      var wk = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][now.getDay()];
+      var nowStr = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) + ' ' +
+                   pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds()) +
+                   '（' + wk + '，' + tz + '）';
+      sys += '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前实时时间：' + nowStr +
+             '（每次提问时实时刷新，涉及今天/昨天/本周/今年等相对时间或时效性信息时以此为准，不要凭训练记忆猜测日期）。当前页面：' + location.href + '，标题：' + document.title;
       var out = [{ role: 'system', content: sys }];
       // 压缩边界：conv.messages 中 index < compactCut 的旧消息仅在界面保留，不进入 API；
       // 以一条 system 摘要替代它们，从而真正减少 token，同时界面原文照常显示、只多一条细线
