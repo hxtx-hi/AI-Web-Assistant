@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 Pro（Via / 移动端）
 // @namespace    https://workbuddy.cn/ai-assistant
-// @version      2.7.7
+// @version      2.8.0
 // @description  悬浮球 AI 面板：液态玻璃 / 思考过程 / 流式输出 / MD+公式 / 工具折叠 / 多会话 / 多厂商 / 多搜索渠道 / 拓展管理 / 跨页续接 / 上下文压缩 / 记忆焚化工
 // @author       WorkBuddy
 // @match        http://*/*
@@ -39,6 +39,9 @@
  *         会伸到右侧面板下；分屏时临时把越界元素限宽到左屏宽度并归零负 right / 越界 margin-left，关闭时完整还原
  * - v2.6.9：界面逻辑优化——竖屏布局（≤600px）打开面板时临时禁用双指缩放（改写 viewport meta + gesturestart），关闭恢复原网页；桌面端由右下浮窗改为左右分屏（左侧原网页、右侧竖屏窄栏 AI 面板），关闭恢复；横竖屏/窗口尺寸变化实时切换；长截图同步区间临时移除布局类避免截成窄栏
  * - v2.6.8：修复压缩阈值被硬预算 80% 钳位（设 161k 实际只生效 19.2k）——改为以阈值为准自动抬高硬预算；压缩后在会话级 archive 保留原文，摘要卡「查看原文」可展开，新增 recall_archive 工具供 AI 按关键词召回（归档原文不进 API 上下文/token 估算）
+ * - v2.8.0：上下文压缩改为「原文照常显示 + 压缩边界一条细线写已压缩上下文」——不再把旧消息替换成摘要卡，
+ *        对话界面完整保留原文，仅以 compactCut 标记边界；压缩摘要请求与继续生成请求并发发出，不再等待压缩完成；
+ *        设置→上下文新增「最近多少 % 上下文不压缩」（按 token 占比保护尾部）
  * - v2.7.7：修复「顶栏显示 55k/120k 却提前触发上下文压缩」——压缩判定与顶栏显示统一取 buildMessages 的真实 API 上下文估算；
  *         token 估算只统计实际发往 API 的字段，排除 assistant.tools 工具结果 UI 副本的重复计数，避免估算翻倍误触发压缩
  * - v2.7.6：外部工具注册支持 meta.systemHint，启用的拓展可向系统提示追加领域偏好（配套「Bwiki 拓展」：游戏相关问题优先相信 Bwiki Wiki）
@@ -96,6 +99,7 @@
     autoCompact: true,
     ctxBudget: 24000,
     compactAt: 16000,
+    compactKeepPct: 20,
     cremator: false,
     toolToggles: {},
     theme: 'teyvat'
@@ -217,6 +221,8 @@
       return {
         id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
         crematorium: c.crematorium,
+        // 压缩边界与摘要（原文仍完整留在 messages 中供界面显示，仅 API 上下文以摘要替代）
+        compactCut: c.compactCut, compactSummary: c.compactSummary,
         // 压缩归档原文：随会话落盘，供页面展开查看与 AI 召回，但同样剥离图片 base64
         archive: (c.archive || []).map(function (a) {
           return { id: a.id, count: a.count, ts: a.ts, messages: (a.messages || []).map(cleanMsg) };
@@ -268,7 +274,7 @@
 
   /* ============ 网络请求 ============ */
   /* 全局生成状态：停止输出用（aborted 标志 + 当前请求的 AbortController） */
-  var GEN = { aborted: false, ctrl: null };
+  var GEN = { aborted: false, ctrl: null, compacting: false };
 
   function httpRequest(opts) {
     return new Promise(function (resolve, reject) {
@@ -1652,6 +1658,9 @@
     '.aa-sumarchive.open{display:block;}' +
     '.aa-arow{font-size:12px;line-height:1.6;padding:6px 0;border-bottom:1px solid rgba(0,0,0,.05);white-space:pre-wrap;word-break:break-word;color:#374151;}' +
     '.aa-arow b{display:block;color:var(--aa-c1);font-weight:600;font-size:11px;margin-bottom:2px;}' +
+    '.aa-cutdiv{display:flex;align-items:center;gap:10px;margin:14px 2px;color:var(--aa-muted,#9aa0a6);font-size:11px;}' +
+    '.aa-cutdiv::before,.aa-cutdiv::after{content:"";flex:1;height:1px;background:rgba(0,0,0,.09);}' +
+    '.aa-cutdiv span{white-space:nowrap;letter-spacing:.05em;}' +
     '.aa-typing{display:inline-flex;gap:4px;}.aa-typing i{width:6px;height:6px;border-radius:50%;background:var(--aa-c1-light);animation:aa-blink 1s infinite;}.aa-typing i:nth-child(2){animation-delay:.2s;}.aa-typing i:nth-child(3){animation-delay:.4s;}' +
     '@keyframes aa-blink{0%,60%,100%{opacity:.3}30%{opacity:1}}' +
     /* 底部输入框：模仿 aichat 一体化圆角卡片（细边框 + 上方输入 + 下方圆形工具行） */
@@ -1917,6 +1926,7 @@
                 '<div class="aa-tabpane" data-pane="context">' +
                   '<div class="aa-row"><span>上下文压缩</span><button class="aa-switch" id="s-compact"><span class="aa-knob"></span></button></div>' +
                   '<div class="aa-field ctxnum"><label>上下文硬预算（token）<input id="s-budget" type="text" inputmode="numeric" placeholder="如 201000 或 201k"></label><label>压缩触发阈值（token）<input id="s-compactat" type="text" inputmode="numeric" placeholder="如 161000 或 161k"></label></div>' +
+                  '<div class="aa-field"><label>最近多少 % 上下文不压缩<input id="s-keeppct" type="text" inputmode="numeric" placeholder="如 30"></label></div>' +
                   '<div class="aa-row" style="border-bottom:0"><span>记忆焚化工</span><button class="aa-switch" id="s-cremator"><span class="aa-knob"></span></button></div>' +
                 '</div>' +
                 '<div class="aa-tabpane" data-pane="extmgr"><div id="s-extmgr"></div></div>' +
@@ -2255,7 +2265,10 @@
     // tool 消息不参与渲染（工具结果由 assistant 的 tools 副本展示）
     function buildGroups(conv) {
       var groups = [];
+      var cut = Math.max(0, +conv.compactCut || 0);
       conv.messages.forEach(function (m, mi) {
+        // 压缩边界插一条细线，原文消息照常显示（与未压缩时完全一致）
+        if (cut > 0 && mi === cut) groups.push({ type: 'divider', cut: cut });
         if (m.role === 'tool') return;
         if (m.role === 'assistant') {
           var last = groups[groups.length - 1];
@@ -2438,6 +2451,10 @@
         (rows ? '<div class="aa-sumarchive' + (_openArcIds[sm.archiveId] ? ' open' : '') + '">' + rows + '</div>' : '');
     }
     function renderGroupHtml(g, conv, shotMap, cacheable) {
+      if (g.type === 'divider') {
+        var dsig = _renderEpoch + '|divider|' + g.cut;
+        return { sig: dsig, html: '<div class="aa-cutdiv" data-gsig="' + esc(dsig) + '"><span>已压缩上下文</span></div>' };
+      }
       var anchor = g.type === 'asst' ? g.parts[0] : g.m;
       var sig = cacheable && anchor ? groupSig(g) : '';
       if (sig && anchor._gsig === sig && anchor._ghtml != null) return { sig: sig, html: anchor._ghtml };
@@ -2636,9 +2653,16 @@
       }
       sys += '如果服务支持思考，请展示你的思考过程（reasoning_content）。当前页面：' + location.href + '，标题：' + document.title;
       var out = [{ role: 'system', content: sys }];
-      conv.messages.forEach(function (m) {
+      // 压缩边界：conv.messages 中 index < compactCut 的旧消息仅在界面保留，不进入 API；
+      // 以一条 system 摘要替代它们，从而真正减少 token，同时界面原文照常显示、只多一条细线
+      var cut = Math.max(0, +conv.compactCut || 0);
+      if (cut > 0 && conv.compactSummary) {
+        out.push({ role: 'system', content: '【此前对话的压缩摘要（原文已在对话中保留，必要时可凭 recall_archive 召回）】\n' + conv.compactSummary });
+      }
+      conv.messages.forEach(function (m, mi) {
+        if (cut > 0 && mi < cut) return; // 已被摘要替代的旧消息不进 API
         if (m.role === 'summary') {
-          // 压缩摘要：以 system 消息注入，替代被摘要的旧历史
+          // 兼容历史会话里的旧摘要卡
           out.push({ role: 'system', content: '【此前对话的压缩摘要（原文已归档，可召回）】\n' + (m.text || '') });
         }
         else if (m.role === 'user') {
@@ -2724,49 +2748,66 @@
       return c.length > 120 ? c.slice(0, 60) + ' … ' + c.slice(-40) : c;
     }
 
-    /* —— 上下文压缩：把较早的消息用 AI 摘要成一条 summary 消息（保留最近 PROTECT_TAIL 条完整） —— */
+    /* —— 上下文压缩：把较早的消息用 AI 摘要替代进 API，对话界面原文照常显示，只在压缩边界插一条细线 ——
+       与主生成请求并发：本函数不阻塞 roundInner，摘要返回后仅更新 conv.compactCut / conv.compactSummary，
+       不动 conv.messages 顺序与内容，因此不会与正在进行的流式生成冲突。 */
     function compactContext(conv, cfg) {
+      if (GEN.compacting) return Promise.resolve(false);
+      var msgs = conv.messages, n = msgs.length;
+      var prevCut = Math.max(0, +conv.compactCut || 0);
       var u = -1;
-      for (var i = conv.messages.length - 1; i >= 0; i--) {
-        if (conv.messages[i].role === 'user') { u = i; break; }
-      }
-      // 边界：从最后一条 user 消息开始的内容原样保留（避免切断 assistant/tool_calls 配对）
+      for (var i = n - 1; i >= 0; i--) { if (msgs[i].role === 'user') { u = i; break; } }
+      // 边界1：从最后一条 user 消息开始的内容原样保留（避免切断 assistant/tool_calls 配对）
       var cut = u > PROTECT_TAIL ? u : PROTECT_TAIL;
-      if (cut < 4 || cut > conv.messages.length) return Promise.resolve(false);
-      var olds = conv.messages.slice(0, cut);
+      // 边界2：设置「最近 X% 上下文不压缩」——按 token 占比从末尾往前算，保护尾部不被压
+      var keepPct = Math.max(0, Math.min(90, +cfg.compactKeepPct || 0));
+      if (keepPct > 0) {
+        var totalTk = 0;
+        for (var t = 0; t < n; t++) totalTk += estimMsgTk(msgs[t]);
+        var keepTk = totalTk * keepPct / 100, acc = 0, protectFrom = n;
+        for (var j = n - 1; j >= 0; j--) {
+          acc += estimMsgTk(msgs[j]);
+          if (acc >= keepTk) { protectFrom = j; break; }
+        }
+        if (cut > protectFrom) cut = protectFrom;
+      }
+      if (cut < 4 || cut > n) return Promise.resolve(false);
+      if (cut <= prevCut) return Promise.resolve(false); // 没有新的可压缩内容
+      var olds = msgs.slice(prevCut, cut);
       var oldTk = olds.reduce(function (s, m) { return s + estimMsgTk(m); }, 0);
       if (oldTk < 2000) return Promise.resolve(false); // 可压缩量太小，不值得
 
-      var lines = olds.map(function (m) {
-        if (m.role === 'user') return '[用户] ' + (m.content || '');
-        if (m.role === 'summary') return '[早期摘要] ' + (m.text || '');
-        if (m.role === 'assistant') {
-          var t = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return toolLabelOf(x.name); }).join('、') + '）' : '';
-          return '[助手' + t + '] ' + msgBrief(m);
+      var lines = prevCut > 0 && conv.compactSummary ? ['[早期摘要] ' + conv.compactSummary] : [];
+      olds.forEach(function (m) {
+        if (m.role === 'user') lines.push('[用户] ' + (m.content || ''));
+        else if (m.role === 'summary') lines.push('[早期摘要] ' + (m.text || ''));
+        else if (m.role === 'assistant') {
+          var tt = m.tools && m.tools.length ? '（调用了工具：' + m.tools.map(function (x) { return toolLabelOf(x.name); }).join('、') + '）' : '';
+          lines.push('[助手' + tt + '] ' + msgBrief(m));
+        } else if (m.role === 'tool') {
+          lines.push('[工具结果·' + toolLabelOf(m.name) + '] ' + msgBrief(m));
         }
-        if (m.role === 'tool') {
-          var tool = toolLabelOf(m.name);
-          return '[工具结果·' + tool + '] ' + msgBrief(m);
-        }
-        return '';
-      }).filter(Boolean).join('\n');
-
-      toastMsg('上下文较长，正在压缩旧消息…');
+      });
+      var body = lines.filter(Boolean).join('\n');
+      GEN.compacting = true;
+      toastMsg('上下文较长，正在后台压缩旧消息…');
       return simpleChat([
         { role: 'system', content: '你是对话上下文压缩器。把下面的对话历史压缩成一份高密度中文摘要，供 AI 继续此任务时使用。必须保留：用户的目标与所有要求、已完成的关键步骤与结论、工具结果中的重要信息（网页要点、搜索结果、跳转过的页面及各页关键内容）、待办事项。直接输出摘要正文，不要任何开场白。' },
-        { role: 'user', content: '对话历史：\n' + lines }
+        { role: 'user', content: '对话历史：\n' + body }
       ], cfg).then(function (sum) {
         if (!sum || !sum.trim()) throw new Error('空摘要');
-        // 原文归档到会话级账本（不进 API 上下文 / token 估算）：页面可展开查看，AI 可凭 recall_archive 召回
+        // 原文归档到会话级账本（不进 API 上下文 / token 估算）：AI 可凭 recall_archive 召回；
+        // 对话界面原文始终完整保留，压缩边界插入细线
         var arcId = 'arc-' + Math.random().toString(36).slice(2, 8);
         if (!conv.archive) conv.archive = [];
         conv.archive.push({ id: arcId, count: olds.length, ts: Date.now(), messages: olds });
         if (conv.archive.length > 20) conv.archive = conv.archive.slice(-20);
-        conv.messages = [{ role: 'summary', text: sum.trim(), ts: Date.now(), count: olds.length, archiveId: arcId }].concat(conv.messages.slice(cut));
+        conv.compactCut = cut;
+        conv.compactSummary = sum.trim();
         persist(); renderMessages();
-        toastMsg('已压缩 ' + olds.length + ' 条旧消息，原文已保留可召回');
+        toastMsg('已压缩 ' + olds.length + ' 条旧消息，原文仍完整显示');
         return true;
-      });
+      }).catch(function () { return false; }).then(function (ok) { GEN.compacting = false; return ok; });
     }
 
     /* —— 记忆焚化工 CREMATOR：确定性焚化 + T1 模型判定轮次，被焚化结果替换为墓碑（可凭召回ID还原） —— */
@@ -2845,17 +2886,17 @@
       });
     }
 
-    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），失败静默不阻塞对话。
-       判定前同步顶栏读数，保证「右上角显示的用量」与「压缩判定用的用量」是同一个值，
-       避免工具轮次新增结果后顶栏仍停留在上一轮读数、看起来像远低于阈值就压缩。 */
+    /* 发送前统一入口：先焚化（若开启）再压缩（若开启），全部后台并发执行，不阻塞主生成。
+       压缩摘要请求与「继续生成」请求同时发给 LLM，省去等待压缩完成的耗时；压缩结果服务于后续轮次。
+       判定前同步顶栏读数，保证「右上角显示的用量」与「压缩判定用的用量」是同一个值。 */
     function prepareContext(conv, cfg) {
       var est = estimateConvTk(conv, cfg);
       updateCtxDisplay(est);
-      if (est <= ctxParams(cfg).compactAt) return Promise.resolve();
+      if (est <= ctxParams(cfg).compactAt || GEN.compacting) return;
       var chain = Promise.resolve();
       if (cfg.cremator) chain = chain.then(function () { return cremate(conv, cfg); });
       if (cfg.autoCompact !== false) chain = chain.then(function () { return compactContext(conv, cfg); });
-      return chain.catch(function () { /* 管理失败不影响正常对话 */ });
+      chain.catch(function () { /* 管理失败不影响正常对话 */ });
     }
 
     function pushMessage(conv, m) {
@@ -3018,10 +3059,9 @@
           clearResumeMarks(conv);
           return;
         }
-        // 发送前上下文管理：记忆焚化（若开启）→ 上下文压缩（若开启）
-        prepareContext(conv, cfg).then(function () {
-          roundInner();
-        });
+        // 发送前上下文管理：后台并发发起焚化/压缩（不等待），主生成立即继续
+        prepareContext(conv, cfg);
+        roundInner();
       }
       function roundInner() {
         var built = buildMessages(conv, cfg);
@@ -3448,6 +3488,7 @@
       $('#s-compact').className = 'aa-switch' + (pendingCfg.autoCompact !== false ? ' on' : '');
       $('#s-budget').value = ctxParams(pendingCfg).budget;
       $('#s-compactat').value = ctxParams(pendingCfg).compactAt;
+      $('#s-keeppct').value = (pendingCfg.compactKeepPct != null ? pendingCfg.compactKeepPct : 20);
       $('#s-cremator').className = 'aa-switch' + (pendingCfg.cremator ? ' on' : '');
       applyExtLayout();
       renderExtMgr();
@@ -3465,6 +3506,9 @@
         return;
       }
       if (isNaN(budgetIn)) budgetIn = Math.ceil(compactIn / 0.8); // 预算留空则按阈值自动推导
+      var keepIn = parseFloat(String($('#s-keeppct').value).trim());
+      if (isNaN(keepIn) || keepIn < 0) keepIn = 20;
+      keepIn = Math.max(0, Math.min(90, Math.round(keepIn)));
       var cfg = {
         preset: pendingCfg.preset || 'deepseek',
         baseURL: $('#s-base').value.trim() || DEFAULT_CONFIG.baseURL,
@@ -3486,6 +3530,7 @@
         autoCompact: $('#s-compact').classList.contains('on'),
         ctxBudget: parseTkInput($('#s-budget').value),
         compactAt: parseTkInput($('#s-compactat').value),
+        compactKeepPct: keepIn,
         cremator: $('#s-cremator').classList.contains('on'),
         toolToggles: pendingCfg.toolToggles || {},
         theme: pendingCfg.theme || 'teyvat'
