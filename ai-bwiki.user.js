@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI 网页助手 - Bwiki 拓展
 // @namespace    https://workbuddy.cn/ai-assistant-bwiki
-// @version      1.0.1
+// @version      1.0.2
 // @description  附属脚本：为「AI 网页助手 Pro」注册唯一工具 Bwiki——AI 遇到游戏相关问题（剧情、角色、设定、攻略等）时优先检索哔哩哔哩游戏 Wiki（BWIKI），回答以 Wiki 内容为准。支持 gamename（中英文游戏名，主站搜索取第一个游戏代号）/ gameid（游戏代号）二选一必填，search 关键词必填；命中词条名自动跳转时返回词条页正文，否则返回搜索结果页的词条名、概述与词条链接
 // @author       WorkBuddy
 // @match        http://*/*
@@ -15,7 +15,7 @@
 // ==/UserScript==
 
 /*
- * AI Bwiki 拓展 v1.0.1（附属脚本，需配合 AI 网页助手 Pro ≥ 2.7.6）
+ * AI Bwiki 拓展 v1.0.2（附属脚本，需配合 AI 网页助手 Pro ≥ 2.7.6）
  *
  * 只注册 1 个工具：Bwiki（gamename / gameid 二选一必填，search 必填）
  *   - gamename：中英文游戏名，优先用 Bwiki 总站游戏目录精确匹配，否则用主站搜索结果第一个游戏代号
@@ -28,6 +28,8 @@
  * 并强制 search 使用官方标准词条名、禁用「最新/最新剧情/最新主线」等模糊词，
  * 需要时间时改用具体年月（如 2026-12），避免命中标题叫「最新」实为旧词条的内容。
  *
+ * - v1.0.2：修复 extractArticle 漏掉 div.taskIcon 章节条目（如「魔神任务」第七章第一~八幕），
+ *        导致 AI 拿到截断正文、误答「最新剧情是第七章第四幕」；现完整提取任务幕列表并规范标题与幕名空格
  * - v1.0.1：工具描述、search 参数说明与 systemHint 加入 Bwiki 搜索词硬性规范
  *
  * 存储：aiwebassist_bwiki_catalog（总站游戏目录缓存，7 天）、aiwebassist_bwiki_gamecache（名称解析缓存）。
@@ -236,19 +238,27 @@
     var clone = root.cloneNode(true);
     var bad = clone.querySelectorAll('script,style,nav,.mw-editsection,.navbox,.printfooter,.catlinks,.mw-empty-elt,sup.reference,.hatnote,.ambox');
     for (var i = 0; i < bad.length; i++) bad[i].remove();
-    var nodes = clone.querySelectorAll('h2,h3,h4,h5,p,li,dt,dd,tr,blockquote');
+    // BWIKI 的任务/章节列表（如「魔神任务」的第七章各幕）用 div.taskIcon 渲染，
+    // 不在 h2/h3/p/li/tr 中，若漏掉会导致 AI 拿不到「第七章 第八幕」等最新章节标题
+    var nodes = clone.querySelectorAll('h2,h3,h4,h5,p,li,dt,dd,tr,blockquote,.taskIcon');
     var lines = [], seen = {};
     for (var j = 0; j < nodes.length; j++) {
       var el = nodes[j];
       var tag = el.tagName.toUpperCase();
       // 跳过已被父级块包含的嵌套段落
       if ((tag === 'P' || tag === 'LI') && el.parentElement && /^(LI|TD|TH|BLOCKQUOTE)$/.test(el.parentElement.tagName)) continue;
+      if ((tag === 'P' || tag === 'LI') && el.parentElement && el.parentElement.closest && el.parentElement.closest('.taskIcon')) continue;
       var text;
       if (tag === 'TR') {
         var cells = el.querySelectorAll('th,td');
         var parts = [];
         for (var c = 0; c < cells.length; c++) parts.push(clean(cells[c].textContent));
         text = parts.filter(Boolean).join(' | ');
+      } else if (el.classList && el.classList.contains('taskIcon')) {
+        var tt = el.querySelector('.taskIconTitleCase');
+        var t1 = el.querySelector('.taskIconTitle'), t2 = el.querySelector('.taskIconSubhead');
+        text = (t1 || t2) ? clean((t1 ? clean(t1.textContent) + ' ' : '') + (t2 ? clean(t2.textContent) : ''))
+                          : clean(tt ? tt.textContent : el.textContent);
       } else {
         text = clean(el.textContent);
       }
